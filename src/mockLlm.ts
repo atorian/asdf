@@ -17,8 +17,8 @@ export class SmallContextMockLlm implements LlmClient {
     const allText = `${input.ideaSummary}\n${input.interviewAnswers.map((a) => `${a.question}: ${a.answer}`).join('\n')}`.toLowerCase();
 
     if (!allText.includes('user')) needed.push('Who are the primary users and what is their technical level?');
-    if (!allText.includes('success')) needed.push('How will you define success for this product in the first 30 days?');
-    if (!allText.includes('scope')) needed.push('What is explicitly out of scope for this prototype?');
+    if (!(allText.includes('success criteria') || allText.includes('success metric') || allText.includes('define success'))) needed.push('How will you define success for this product in the first 30 days?');
+    if (!allText.includes('out of scope')) needed.push('What is explicitly out of scope for this prototype?');
     if (!allText.includes('storage') && !allText.includes('file')) needed.push('What data must be persisted, and where should it be stored?');
 
     weak.forEach((q) => needed.push(`Please clarify this area with concrete details: ${q}`));
