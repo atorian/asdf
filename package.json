@@ -1,0 +1,17 @@
+{
+  "name": "asdf-cli-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js",
+    "dev": "tsx src/cli.ts",
+    "test:integration": "node --test test/integration.test.mjs",
+    "test:acceptance": "node --test test/acceptance.test.mjs",
+    "test": "npm run test:integration && npm run test:acceptance"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}
