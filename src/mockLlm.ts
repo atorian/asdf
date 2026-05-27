@@ -1,38 +1,88 @@
-import type { LlmClient, RequirementAnswer, RequirementState } from './types.js';
+import type { DiscoveryAnswer, DiscoveryRound, LlmClient, RequirementAnswer, RequirementState } from './types.js';
 
-function hasWeakAnswer(a: RequirementAnswer): boolean {
-  const v = a.answer.toLowerCase();
-  return v.length < 8 || ['idk', 'unknown', 'not sure', 'tbd', 'n/a'].some((x) => v.includes(x));
+function hasAnswerForBranch(answers: DiscoveryAnswer[], branch: string): boolean {
+  return answers.some((answer) => answer.branch === branch);
+}
+
+function resolvedText(answer: DiscoveryAnswer): string {
+  return answer.freeText || answer.selectedChoice || '';
 }
 
 export class SmallContextMockLlm implements LlmClient {
-  async nextQuestions(input: {
+  async nextDiscoveryRound(input: {
     ideaSummary: string;
     interviewAnswers: RequirementAnswer[];
-    previousRounds: RequirementState['refinementRounds'];
-  }): Promise<string[]> {
-    const weak = input.interviewAnswers.filter(hasWeakAnswer).map((a) => a.question);
+    discoveryAnswers: DiscoveryAnswer[];
+    previousRounds: DiscoveryRound[];
+  }): Promise<DiscoveryRound> {
+    if (input.previousRounds.length >= 5) return { done: true, questions: [] };
 
-    const needed: string[] = [];
-    const allText = `${input.ideaSummary}\n${input.interviewAnswers.map((a) => `${a.question}: ${a.answer}`).join('\n')}`.toLowerCase();
+    const questions = [
+      {
+        id: 'primary-user',
+        text: 'Who is the primary person exploring this idea first?',
+        rationale: 'The first user branch shapes workflow, language, and output format.',
+        choices: ['Founder', 'Product manager', 'Engineer', 'Designer', 'Team lead'],
+        branch: 'user/context',
+        dependsOn: [],
+      },
+      {
+        id: 'first-output',
+        text: 'What artifact should the ideation session help produce first?',
+        rationale: 'The output artifact determines what the final markdown should emphasize.',
+        choices: ['Product description', 'Decision log', 'Feature inventory', 'Risk map', 'User journey'],
+        branch: 'output artifact',
+        dependsOn: [],
+      },
+      {
+        id: 'usage-moment',
+        text: 'When would someone naturally start using this tool?',
+        rationale: 'The entry moment uncovers the most important workflow assumptions.',
+        choices: [
+          'When an idea is vague',
+          'Before writing a spec',
+          'Before talking to users',
+          'After collecting notes',
+          'During team planning',
+        ],
+        branch: 'workflow',
+        dependsOn: ['primary-user'],
+      },
+      {
+        id: 'storage-expectation',
+        text: 'Should I assume outputs are stored as local markdown files?',
+        rationale: 'The current app already writes markdown locally, so this likely fits but should be confirmed.',
+        choices: ['Yes', 'No'],
+        branch: 'persistence',
+        dependsOn: ['first-output'],
+      },
+      {
+        id: 'collaboration-shape',
+        text: 'How collaborative should early ideation feel?',
+        rationale: 'Collaboration affects whether the document should capture individual reasoning or team decisions.',
+        choices: ['Solo exploration', 'Async review', 'Live team session', 'Advisor interview', 'Not sure yet'],
+        branch: 'collaboration',
+        dependsOn: ['usage-moment'],
+      },
+    ].filter((question) => !hasAnswerForBranch(input.discoveryAnswers, question.branch));
 
-    if (!allText.includes('user')) needed.push('Who are the primary users and what is their technical level?');
-    if (!(allText.includes('success criteria') || allText.includes('success metric') || allText.includes('define success'))) needed.push('How will you define success for this product in the first 30 days?');
-    if (!allText.includes('out of scope')) needed.push('What is explicitly out of scope for this prototype?');
-    if (!allText.includes('storage') && !allText.includes('file')) needed.push('What data must be persisted, and where should it be stored?');
-
-    weak.forEach((q) => needed.push(`Please clarify this area with concrete details: ${q}`));
-
-    const alreadyAsked = new Set(input.previousRounds.flatMap((r) => r.questions.map((q) => q.question)));
-    const deduped = needed.filter((q) => !alreadyAsked.has(q));
-
-    return deduped.slice(0, 6);
+    return {
+      done: questions.length === 0,
+      questions: questions.slice(0, 5),
+    };
   }
 
   async finalizeDescription(input: RequirementState): Promise<string> {
-    const rounds = input.refinementRounds
-      .map((r) => `Round ${r.round}:\n${r.questions.map((q) => `- ${q.question}\n  ${q.answer}`).join('\n')}`)
-      .join('\n\n');
+    const decisionsByBranch = input.discoveryAnswers.reduce<Record<string, DiscoveryAnswer[]>>((acc, answer) => {
+      acc[answer.branch] = [...(acc[answer.branch] ?? []), answer];
+      return acc;
+    }, {});
+
+    const decisionSections = Object.entries(decisionsByBranch).flatMap(([branch, answers]) => [
+      `### ${branch}`,
+      ...answers.map((answer) => `- **${answer.question}** ${resolvedText(answer)}`),
+      '',
+    ]);
 
     return [
       '# Product Description',
@@ -43,11 +93,10 @@ export class SmallContextMockLlm implements LlmClient {
       '## Interview',
       ...input.interviewAnswers.map((a) => `- **${a.question}** ${a.answer}`),
       '',
-      '## Refinement Rounds',
-      rounds || 'No extra rounds were needed.',
-      '',
+      '## Resolved Decisions',
+      ...(decisionSections.length > 0 ? decisionSections : ['No structured decisions were captured.', '']),
       '## Outcome',
-      'The requirements are considered coherent enough for prototype implementation.',
+      'The idea is captured with enough structured discovery context for later planning.',
     ].join('\n');
   }
 
@@ -55,8 +104,12 @@ export class SmallContextMockLlm implements LlmClient {
     const text = input.description.toLowerCase();
     const gaps: string[] = [];
 
-    if (!text.includes('out of scope')) gaps.push('Missing out-of-scope section may cause scope creep.');
-    if (!text.includes('success')) gaps.push('No success criteria detected. Add measurable target(s).');
+    if (!(text.includes('concrete example') || text.includes('usage example') || text.includes('use case'))) {
+      gaps.push('Missing concrete usage example to ground discovery.');
+    }
+    if (!(text.includes('before') && text.includes('during') && text.includes('after'))) {
+      gaps.push('Missing before/during/after journey details for the example usage.');
+    }
     if (!text.includes('user')) gaps.push('Primary user definition appears missing or too vague.');
 
     return gaps;

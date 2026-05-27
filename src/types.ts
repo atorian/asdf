@@ -30,18 +30,17 @@ export type DiscoveryRound = {
 export type RequirementState = {
   ideaSummary: string;
   interviewAnswers: RequirementAnswer[];
-  refinementRounds: Array<{
-    round: number;
-    questions: RequirementAnswer[];
-  }>;
+  discoveryAnswers: DiscoveryAnswer[];
+  discoveryRounds: DiscoveryRound[];
 };
 
 export type LlmClient = {
-  nextQuestions(input: {
+  nextDiscoveryRound(input: {
     ideaSummary: string;
     interviewAnswers: RequirementAnswer[];
-    previousRounds: RequirementState['refinementRounds'];
-  }): Promise<string[]>;
+    discoveryAnswers: DiscoveryAnswer[];
+    previousRounds: DiscoveryRound[];
+  }): Promise<DiscoveryRound>;
   finalizeDescription(input: RequirementState): Promise<string>;
   reviewDescription(input: { description: string }): Promise<string[]>;
 };

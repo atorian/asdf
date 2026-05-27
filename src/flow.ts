@@ -1,24 +1,180 @@
-import { writeFile, readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import type { LlmClient, RequirementAnswer, RequirementState } from './types.js';
+import { access, mkdir, writeFile, readFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import type { DiscoveryAnswer, DiscoveryQuestion, DiscoveryRound, LlmClient, RequirementAnswer, RequirementState } from './types.js';
 import { createPrompt } from './io.js';
+import { createTheme } from './theme.js';
+import type { SessionLoggerLike } from './sessionLogger.js';
 
 const INTERVIEW_QUESTIONS = [
   'What is the app idea in one paragraph?',
   'Who is this for?',
-  'What is the main pain point?',
-  'What is the smallest useful version (MVP)?',
-  'Any constraints (time, tech, legal, budget)?',
+  'What situation or problem makes them look for something like this?',
+  'Describe one concrete example of someone using this successfully.',
+  'What happens before, during, and after that example?',
+  'What other ideas, variations, or use cases should we capture before narrowing?',
 ];
 
-export async function runIdeationFlow(llm: LlmClient, outputPath = 'product-description.md'): Promise<void> {
-  const ui = createPrompt();
+export const DEFAULT_PRODUCT_DESCRIPTION_PATH = 'docs/product-description.md';
+
+const CONTINUE_QUESTION = 'Got a new idea, change, or example to add?';
+const MAX_DISCOVERY_ROUNDS = 5;
+const MAX_QUESTIONS_PER_ROUND = 5;
+
+type FlowOptions = {
+  logger?: SessionLoggerLike;
+};
+
+async function fileExists(path: string): Promise<boolean> {
   try {
-    console.log('--- Ideation flow started ---');
+    await access(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function ensureParentDirectory(path: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+}
+
+async function askDiscoveryRound(
+  llm: LlmClient,
+  ui: ReturnType<typeof createPrompt>,
+  theme: ReturnType<typeof createTheme>,
+  state: RequirementState,
+  logger?: SessionLoggerLike,
+): Promise<boolean> {
+  const round = await llm.nextDiscoveryRound({
+    ideaSummary: state.ideaSummary,
+    interviewAnswers: state.interviewAnswers,
+    discoveryAnswers: state.discoveryAnswers,
+    previousRounds: state.discoveryRounds,
+  });
+
+  const questions = round.questions.slice(0, MAX_QUESTIONS_PER_ROUND);
+  const storedRound: DiscoveryRound = { done: round.done, questions };
+  state.discoveryRounds.push(storedRound);
+
+  await logger?.log('discovery_round', {
+    round: state.discoveryRounds.length,
+    done: storedRound.done,
+    questions,
+  });
+
+  if (storedRound.done || questions.length === 0) {
+    await logger?.log('discovery_stop', {
+      reason: storedRound.done ? 'model_done' : 'no_questions',
+      round: state.discoveryRounds.length,
+    });
+    return false;
+  }
+
+  console.log(`\n${theme.followUpRound(state.discoveryRounds.length)}`);
+  for (const question of questions) {
+    const answer = await askDiscoveryQuestion(ui, question);
+    state.discoveryAnswers.push(answer);
+  }
+
+  return true;
+}
+
+async function askDiscoveryQuestion(
+  ui: ReturnType<typeof createPrompt>,
+  question: DiscoveryQuestion,
+): Promise<DiscoveryAnswer> {
+  const answer = await ui.choose({
+    question: question.text,
+    rationale: question.rationale,
+    choices: question.choices,
+  });
+
+  return {
+    questionId: question.id,
+    question: question.text,
+    rationale: question.rationale,
+    branch: question.branch,
+    choices: question.choices,
+    selectedChoice: answer.selectedChoice,
+    freeText: answer.freeText,
+  };
+}
+
+async function runDiscoveryLoop(
+  llm: LlmClient,
+  ui: ReturnType<typeof createPrompt>,
+  theme: ReturnType<typeof createTheme>,
+  state: RequirementState,
+  logger?: SessionLoggerLike,
+): Promise<void> {
+  let round = 1;
+  while (round <= MAX_DISCOVERY_ROUNDS) {
+    const shouldContinue = await askDiscoveryRound(llm, ui, theme, state, logger);
+    if (!shouldContinue) return;
+    round += 1;
+  }
+
+  await logger?.log('discovery_stop', {
+    reason: 'max_rounds',
+    round: MAX_DISCOVERY_ROUNDS,
+  });
+}
+
+function formatDiscoveryUpdate(state: RequirementState): string {
+  const decisionsByBranch = state.discoveryAnswers.reduce<Record<string, DiscoveryAnswer[]>>((acc, answer) => {
+    acc[answer.branch] = [...(acc[answer.branch] ?? []), answer];
+    return acc;
+  }, {});
+
+  const sections = Object.entries(decisionsByBranch).flatMap(([branch, answers]) => [
+    `### ${branch}`,
+    ...answers.map((answer) => `- **${answer.question}** ${answer.freeText || answer.selectedChoice || ''}`),
+    '',
+  ]);
+
+  return [
+    '## Discovery Update',
+    '',
+    '### Context',
+    ...state.interviewAnswers.map((a) => `- **${a.question}** ${a.answer}`),
+    '',
+    ...sections,
+  ].join('\n');
+}
+
+export async function runIdeationFlow(
+  llm: LlmClient,
+  outputPath = DEFAULT_PRODUCT_DESCRIPTION_PATH,
+  options: FlowOptions = {},
+): Promise<void> {
+  const theme = createTheme();
+  const ui = createPrompt({ theme, logger: options.logger });
+  const out = resolve(outputPath);
+  try {
+    if (outputPath === DEFAULT_PRODUCT_DESCRIPTION_PATH && await fileExists(out)) {
+      console.log(theme.banner('Continue product discovery'));
+      const existingDescription = await readFile(out, 'utf8');
+      const answer = await ui.ask(CONTINUE_QUESTION);
+      const state: RequirementState = {
+        ideaSummary: `${existingDescription}\n\n${CONTINUE_QUESTION}\n${answer}`,
+        interviewAnswers: [{ question: CONTINUE_QUESTION, answer }],
+        discoveryAnswers: [],
+        discoveryRounds: [],
+      };
+
+      await runDiscoveryLoop(llm, ui, theme, state, options.logger);
+      const update = formatDiscoveryUpdate(state);
+      await writeFile(out, `${existingDescription.trimEnd()}\n\n${update}\n`, 'utf8');
+      await options.logger?.log('product_description_updated', { path: out });
+      console.log(`\n${theme.success(`Updated product description at ${theme.path(out)}`)}`);
+      return;
+    }
+
+    console.log(theme.banner('Ideation flow'));
     const interviewAnswers: RequirementAnswer[] = [];
 
-    for (const question of INTERVIEW_QUESTIONS) {
-      const answer = await ui.ask(question);
+    for (const [index, question] of INTERVIEW_QUESTIONS.entries()) {
+      const answer = await ui.ask(theme.question(index + 1, INTERVIEW_QUESTIONS.length, question));
       interviewAnswers.push({ question, answer });
     }
 
@@ -27,50 +183,41 @@ export async function runIdeationFlow(llm: LlmClient, outputPath = 'product-desc
     const state: RequirementState = {
       ideaSummary,
       interviewAnswers,
-      refinementRounds: [],
+      discoveryAnswers: [],
+      discoveryRounds: [],
     };
 
-    let round = 1;
-    while (round <= 3) {
-      const nextQuestions = await llm.nextQuestions({
-        ideaSummary,
-        interviewAnswers: [...state.interviewAnswers, ...state.refinementRounds.flatMap((r) => r.questions)],
-        previousRounds: state.refinementRounds,
-      });
-
-      if (nextQuestions.length === 0) break;
-
-      console.log(`\nRound ${round}: follow-up questions`);
-      const answered: RequirementAnswer[] = [];
-      for (const q of nextQuestions) {
-        const a = await ui.ask(q);
-        answered.push({ question: q, answer: a });
-      }
-      state.refinementRounds.push({ round, questions: answered });
-      round += 1;
-    }
+    await runDiscoveryLoop(llm, ui, theme, state, options.logger);
 
     const description = await llm.finalizeDescription(state);
-    const out = resolve(outputPath);
+    await ensureParentDirectory(out);
     await writeFile(out, description, 'utf8');
-    console.log(`\nSaved product description to ${out}`);
+    await options.logger?.log('product_description_saved', { path: out });
+    console.log(`\n${theme.success(`Saved product description to ${theme.path(out)}`)}`);
   } finally {
     ui.close();
   }
 }
 
-export async function runRefineFlow(llm: LlmClient, path = 'product-description.md'): Promise<void> {
+export async function runRefineFlow(
+  llm: LlmClient,
+  path = DEFAULT_PRODUCT_DESCRIPTION_PATH,
+  options: FlowOptions = {},
+): Promise<void> {
+  const theme = createTheme();
   const abs = resolve(path);
   const description = await readFile(abs, 'utf8');
   const gaps = await llm.reviewDescription({ description });
 
   if (gaps.length === 0) {
-    console.log('No critical holes/conflicts found.');
+    await options.logger?.log('refine_result', { path: abs, gaps: [] });
+    console.log(theme.success('No critical holes/conflicts found.'));
     return;
   }
 
-  console.log('Potential critical holes/conflicts detected:');
+  await options.logger?.log('refine_result', { path: abs, gaps });
+  console.log(theme.warning('Potential critical holes/conflicts detected:'));
   for (const gap of gaps) {
-    console.log(`- ${gap}`);
+    console.log(theme.bullet(gap));
   }
 }

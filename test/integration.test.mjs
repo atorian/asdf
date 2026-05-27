@@ -33,9 +33,11 @@ test('ideation flow writes product description with refined content', async () =
     'A founder describes a rough product idea, answers usage-example questions, and receives a markdown description',
     'Before using it they have scattered notes, during the session they describe example usage, after it they have a clearer idea file',
     'Interview styles, saved sessions, idea comparison, and later planning workflows',
-    'A founder with basic terminal experience creates 3 complete idea descriptions',
-    'Persist markdown files on local disk',
-    'Capture the user journey in concrete steps'
+    '1',
+    '1',
+    '1',
+    '1',
+    '1'
   ]);
 
   await runIdeationFlow(new SmallContextMockLlm(), output);
@@ -43,9 +45,9 @@ test('ideation flow writes product description with refined content', async () =
 
   const content = await readFile(output, 'utf8');
   assert.match(content, /# Product Description/);
-  assert.match(content, /## Refinement Rounds/);
-  assert.match(content, /concrete example/i);
-  assert.match(content, /other ideas/i);
+  assert.match(content, /## Resolved Decisions/);
+  assert.match(content, /### user\/context|### output artifact|### workflow/);
+  assert.match(content, /Product description|Decision log|Feature inventory|Risk map|User journey/);
   assert.doesNotMatch(content, /\bMVP\b|smallest useful version/i);
   assert.doesNotMatch(content, /out of scope/i);
 });
@@ -61,9 +63,11 @@ test('ideation flow creates docs product description by default', async () => {
       'A founder describes a rough product idea, answers usage-example questions, and receives a markdown description',
       'Before using it they have scattered notes, during the session they describe example usage, after it they have a clearer idea file',
       'Interview styles, saved sessions, idea comparison, and later planning workflows',
-      'A founder with basic terminal experience creates 3 complete idea descriptions',
-      'Persist markdown files on local disk',
-      'Capture the user journey in concrete steps'
+      '1',
+      '1',
+      '1',
+      '1',
+      '1'
     ]);
 
     await runIdeationFlow(new SmallContextMockLlm());
@@ -74,7 +78,7 @@ test('ideation flow creates docs product description by default', async () => {
   });
 });
 
-test('ideation flow continues existing docs product description with refinement update', async () => {
+test('ideation flow continues existing docs product description with discovery update', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'asdf-int-'));
   const docsDir = join(dir, 'docs');
   const productDescription = join(docsDir, 'product-description.md');
@@ -88,10 +92,11 @@ test('ideation flow continues existing docs product description with refinement 
   await withWorkingDirectory(dir, async () => {
     withScriptedAnswers([
       'Add saved sessions so a founder can continue idea discovery tomorrow.',
-      'A founder opens yesterday session, adds a new usage example, and saves the updated idea brief.',
-      'Before they have an old brief, during they add the saved-session example, after they have a richer document.',
-      'Session names, recent sessions list, and export variations.',
-      'Store local markdown on disk'
+      '1',
+      '1',
+      '1',
+      '1',
+      '1'
     ]);
 
     await runIdeationFlow(new SmallContextMockLlm());
@@ -99,7 +104,7 @@ test('ideation flow continues existing docs product description with refinement 
 
     const content = await readFile(productDescription, 'utf8');
     assert.match(content, /A CLI for shaping product ideas/);
-    assert.match(content, /## Refinement Update/);
+    assert.match(content, /## Discovery Update/);
     assert.match(content, /Got a new idea, change, or example to add\?/);
     assert.match(content, /saved sessions/i);
     assert.doesNotMatch(content, /\*\*What is the app idea in one paragraph\?\*\*/);
@@ -126,20 +131,22 @@ test('refine flow reports missing usage examples without requiring out-of-scope 
   assert.ok(!logs.some((line) => line.toLowerCase().includes('out of scope')));
 });
 
-test('mock model follow-up questions discover usage instead of asking for MVP or out-of-scope', async () => {
+test('mock model discovery questions explore distinct decision branches', async () => {
   const llm = new SmallContextMockLlm();
-  const questions = await llm.nextQuestions({
+  const round = await llm.nextDiscoveryRound({
     ideaSummary: 'A CLI for product discovery',
     interviewAnswers: [
-      { question: 'What is the app idea in one paragraph?', answer: 'A CLI for product discovery' },
-      { question: 'Who is this for?', answer: 'Founders' },
+      { question: 'What is the rough idea?', answer: 'A CLI for product discovery' },
     ],
+    discoveryAnswers: [],
     previousRounds: [],
   });
 
-  assert.ok(questions.some((q) => /example|usage|journey/i.test(q)));
-  assert.ok(questions.some((q) => /ideas|variations|use cases/i.test(q)));
-  assert.ok(!questions.some((q) => /\bMVP\b|smallest useful version|out of scope/i.test(q)));
+  assert.equal(round.done, false);
+  assert.ok(round.questions.length <= 5);
+  assert.ok(round.questions.some((q) => q.branch === 'workflow'));
+  assert.ok(round.questions.some((q) => q.choices.includes('Yes') && q.choices.includes('No')));
+  assert.ok(!round.questions.some((q) => /\bMVP\b|smallest useful version|out of scope/i.test(q.text)));
 });
 
 test('mock model returns structured discovery questions with non-overlapping branches', async () => {
@@ -206,6 +213,111 @@ test('prompt choice helper accepts free text for every question', async () => {
     selectedChoice: undefined,
     freeText: 'A map of product risks',
   });
+});
+
+class FiveRoundLlm {
+  constructor() {
+    this.calls = 0;
+  }
+
+  async nextDiscoveryRound() {
+    this.calls += 1;
+    return {
+      done: false,
+      questions: [
+        {
+          id: `round-${this.calls}`,
+          text: `Question ${this.calls}`,
+          rationale: 'Each round should ask one question.',
+          choices: ['Choice A', 'Choice B'],
+          branch: `branch-${this.calls}`,
+          dependsOn: [],
+        },
+      ],
+    };
+  }
+
+  async finalizeDescription(input) {
+    return JSON.stringify({
+      discoveryAnswerCount: input.discoveryAnswers.length,
+      branches: input.discoveryAnswers.map((answer) => answer.branch),
+    });
+  }
+
+  async reviewDescription() {
+    return [];
+  }
+}
+
+test('ideation flow stores selected choices and free text discovery answers', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'asdf-int-'));
+  const output = join(dir, 'product-description.md');
+  const events = [];
+
+  withScriptedAnswers([
+    'A CLI that helps explore product ideas.',
+    'Founders',
+    'They have a vague product concept.',
+    'They answer guided prompts and get a clear artifact.',
+    'Before they have notes, during they choose directions, after they have markdown.',
+    'Risk maps, decision logs, and team handoff notes.',
+    '1',
+    'A custom artifact focused on risks',
+    '1',
+    '1',
+    '1',
+  ]);
+
+  await runIdeationFlow(new SmallContextMockLlm(), output, {
+    logger: { log: async (type, data) => events.push({ type, data }) },
+  });
+  delete process.env.ASDF_SCRIPTED_ANSWERS;
+
+  const content = await readFile(output, 'utf8');
+  assert.match(content, /## Resolved Decisions/);
+  assert.match(content, /### user\/context|### output artifact|### workflow/);
+  assert.match(content, /Founder|Product manager|Engineer|Designer|Team lead/);
+  assert.match(content, /A custom artifact focused on risks/);
+  assert.equal(events.filter((event) => event.type === 'discovery_round').length, 2);
+  assert.deepEqual(
+    events.find((event) => event.type === 'discovery_stop')?.data,
+    { reason: 'model_done', round: 2 },
+  );
+});
+
+test('ideation flow stops after five structured discovery rounds', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'asdf-int-'));
+  const output = join(dir, 'product-description.md');
+  const llm = new FiveRoundLlm();
+  const events = [];
+
+  withScriptedAnswers([
+    'A CLI that helps explore product ideas.',
+    'Founders',
+    'They have a vague product concept.',
+    'They answer guided prompts and get a clear artifact.',
+    'Before they have notes, during they choose directions, after they have markdown.',
+    'Risk maps, decision logs, and team handoff notes.',
+    '1',
+    '1',
+    '1',
+    '1',
+    '1',
+  ]);
+
+  await runIdeationFlow(llm, output, {
+    logger: { log: async (type, data) => events.push({ type, data }) },
+  });
+  delete process.env.ASDF_SCRIPTED_ANSWERS;
+
+  assert.equal(llm.calls, 5);
+  assert.equal(events.filter((event) => event.type === 'discovery_round').length, 5);
+  assert.deepEqual(
+    events.find((event) => event.type === 'discovery_stop')?.data,
+    { reason: 'max_rounds', round: 5 },
+  );
+  const content = await readFile(output, 'utf8');
+  assert.match(content, /discoveryAnswerCount":5/);
 });
 
 test('theme can render colored interactive labels and plain scripted labels', () => {
