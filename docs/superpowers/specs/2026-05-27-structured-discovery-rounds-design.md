@@ -1,0 +1,119 @@
+# Structured Discovery Rounds Design
+
+## Goal
+
+Replace the current loose follow-up question loop with model-led structured discovery rounds. The tool should help the user explore an idea they do not fully understand yet, while resolving critical uncertainty, avoiding overlapping questions, and avoiding premature MVP planning or out-of-scope decisions.
+
+The intended prompt behavior is:
+
+> Interview me relentlessly about every aspect of this plan until we reach a shared understanding. Walk down each branch of the design tree, resolving dependencies between decisions one-by-one.
+
+The model should not behave as if the user already knows every requirement. It should offer plausible paths through the idea space, help the user discover consequences of choices, and ask questions only when the answer reduces meaningful uncertainty. When the model can infer something with high confidence, it should frame that inference as a normal Yes/No question.
+
+## Model Contract
+
+Replace `nextQuestions(): Promise<string[]>` with a structured round contract:
+
+```ts
+type DiscoveryRound = {
+  done: boolean;
+  questions: Array<{
+    id: string;
+    text: string;
+    rationale: string;
+    choices: string[];
+    branch: string;
+    dependsOn: string[];
+  }>;
+};
+```
+
+Each round may contain zero to five questions. The app enforces the five-question limit even if a provider returns more.
+
+Questions must include two to five suggested choices. Free text is always allowed by the tool and does not need to be represented in the model response.
+
+## Question Selection Rules
+
+The model must:
+
+- Ask non-overlapping questions within a round.
+- Avoid repeating already answered decisions.
+- Treat the user as an explorer of the idea, not as a stakeholder who already knows all answers.
+- Provide answer choices that reveal plausible directions the idea could take, not only validation-style choices.
+- Target the middle of decision branches: broad enough to shape downstream design, specific enough to reduce uncertainty.
+- Resolve dependencies in order. If one answer affects another question, ask the dependency first.
+- Spread questions across different branches when possible, such as user/context, workflow, output artifact, persistence, collaboration, constraints, success signal, and integration surface.
+- Present high-confidence guesses as Yes/No questions.
+- Avoid asking for MVP or out-of-scope decisions during ideation.
+- Stop when remaining uncertainty can be safely resolved later.
+
+## CLI Behavior
+
+Ideation starts with a rough idea prompt, then enters up to five discovery rounds. The user is expected to learn what they think by answering; uncertainty and partial answers are normal.
+
+For each structured question, the CLI shows:
+
+1. The question text.
+2. The rationale.
+3. Numbered choices.
+4. A free-text option.
+
+The user may answer by selecting a numbered choice or entering free text. Every answer is stored with the question id, branch, rationale, selected choice when present, and free-text answer when present.
+
+The collected answers are sent back to the model for the next round.
+
+## Stop Conditions
+
+The flow stops when any of these are true:
+
+- The model returns `done: true`.
+- The model returns no questions.
+- Five discovery rounds have completed.
+
+The maximum discovery load is therefore five questions per round across five rounds, plus the initial rough idea prompt.
+
+## Final Product Description
+
+The final product description should include:
+
+- Initial idea.
+- Resolved decisions grouped by branch.
+- Explored directions and why the selected direction currently fits best.
+- Concrete usage examples and workflow details.
+- Important inferred decisions confirmed through Yes/No questions.
+- Open questions that remain appropriate for later planning.
+
+It should not define an MVP during ideation.
+
+## Provider Behavior
+
+OpenRouter uses JSON schema output for `DiscoveryRound`. The system prompt instructs the model to perform dependency-aware design-tree questioning and to return only structured JSON for discovery rounds.
+
+The prompt must explicitly tell the model that the user may not know the answer upfront. The model should therefore generate choices that help the user explore the idea and understand tradeoffs, not just confirm known requirements.
+
+The mock provider returns deterministic structured rounds for local tests.
+
+## Logging
+
+Existing per-session JSONL logs should capture:
+
+- Raw structured model requests and responses.
+- Rendered question text and choices.
+- User selected choices and free-text answers.
+- Round stop reasons.
+- Final product description generation payload.
+
+## Testing
+
+Add tests for:
+
+- Structured provider responses parse into `DiscoveryRound`.
+- A round never asks more than five questions.
+- Numbered choice answers are stored correctly.
+- Free-text answers are always accepted.
+- Yes/No assumption-style questions are handled as normal questions.
+- Duplicate or overlapping questions are not generated by the mock provider.
+- Choice lists include exploratory options that help uncover possible directions.
+- Flow stops after five rounds.
+- Final markdown groups resolved decisions by branch.
+- Session logs include structured questions, choices, answers, and stop reasons.
