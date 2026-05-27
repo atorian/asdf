@@ -133,10 +133,21 @@ test('openrouter client updates session token totals across calls', async () => 
 test('provider factory selects openrouter from dotenv-loaded environment', () => {
   const llm = createLlmFromEnv({
     ASDF_LLM: 'openrouter',
-    OPENROUTER_API_KEY: 'test-key',
+    OPENROUTER_API_KEY: 'sk-or-v1-test-key',
     OPENROUTER_MODEL: 'test/model',
     OPENROUTER_BASE_URL: 'http://localhost:9999',
   });
 
   assert.ok(llm instanceof OpenRouterLlm);
+});
+
+test('provider factory rejects malformed openrouter api keys before a request is sent', () => {
+  assert.throws(
+    () => createLlmFromEnv({
+      ASDF_LLM: 'openrouter',
+      OPENROUTER_API_KEY: 'ssk-or-v1-typo',
+      OPENROUTER_MODEL: 'test/model',
+    }),
+    /OPENROUTER_API_KEY appears malformed/,
+  );
 });

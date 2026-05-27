@@ -320,9 +320,12 @@ export class OpenRouterLlm implements LlmClient {
 }
 
 export function openRouterConfigFromEnv(env: NodeJS.ProcessEnv = process.env): OpenRouterConfig {
-  const apiKey = env.OPENROUTER_API_KEY;
+  const apiKey = env.OPENROUTER_API_KEY?.trim();
   if (!apiKey) {
     throw new Error('OPENROUTER_API_KEY is required when ASDF_LLM=openrouter.');
+  }
+  if (!apiKey.startsWith('sk-or-')) {
+    throw new Error('OPENROUTER_API_KEY appears malformed. Expected an OpenRouter key starting with sk-or-.');
   }
 
   return {
