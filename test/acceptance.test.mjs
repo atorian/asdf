@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -9,35 +9,71 @@ const node = process.execPath;
 
 test('cli ideate and refine commands run end-to-end', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'asdf-acc-'));
-  const output = join(dir, 'prd.md');
+  const output = join(dir, 'docs', 'product-description.md');
+  const cli = join(process.cwd(), 'dist', 'cli.js');
 
   const answers = JSON.stringify([
     'An app-owned requirement interview CLI.',
     'Product managers',
-    'Unclear requirements',
-    'Question flow and markdown output',
-    'Small local models only',
+    'They start with unclear requirements and need a structured way to explore ideas.',
+    'A PM opens the CLI, describes a new product idea, answers scenario questions, and gets a markdown idea brief.',
+    'Before the session they have scattered notes, during it they walk through example usage, after it they share a clearer brief.',
+    'Saved sessions, idea comparison, stakeholder interview templates, and a later planning command.',
     'PMs who can use terminal',
-    '2 completed requirement docs per week',
-    'No automatic task estimation',
-    'Store local markdown on disk'
+    'Store local markdown on disk',
+    '1',
+    '2',
+    '3'
   ]);
 
-  const ideate = spawnSync(node, ['dist/cli.js', 'ideate', '--output', output], {
-    cwd: process.cwd(),
+  const ideate = spawnSync(node, [cli, 'ideate'], {
+    cwd: dir,
     env: { ...process.env, ASDF_SCRIPTED_ANSWERS: answers },
     encoding: 'utf8'
   });
 
   assert.equal(ideate.status, 0, ideate.stderr || ideate.stdout);
+  assert.doesNotMatch(ideate.stdout, /\x1b\[/);
   const prd = await readFile(output, 'utf8');
   assert.match(prd, /Product Description/);
+  assert.match(prd, /concrete example/i);
+  assert.doesNotMatch(prd, /\bMVP\b|smallest useful version|out of scope/i);
 
-  const refine = spawnSync(node, ['dist/cli.js', 'refine', '--input', output], {
-    cwd: process.cwd(),
+  const refine = spawnSync(node, [cli, 'refine'], {
+    cwd: dir,
     encoding: 'utf8'
   });
 
   assert.equal(refine.status, 0, refine.stderr || refine.stdout);
   assert.match(refine.stdout, /No critical holes\/conflicts found|Potential critical holes\/conflicts detected/);
+});
+
+test('cli ideate continues existing docs product description', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'asdf-acc-'));
+  const docsDir = join(dir, 'docs');
+  const output = join(docsDir, 'product-description.md');
+  const cli = join(process.cwd(), 'dist', 'cli.js');
+  await mkdir(docsDir, { recursive: true });
+  await writeFile(output, '# Product Description\n\n## Initial Idea\nA local-first idea CLI.\n', 'utf8');
+
+  const answers = JSON.stringify([
+    'Add a way to resume yesterday idea session.',
+    'A founder picks a saved session and adds one more concrete usage example.',
+    'Before they have an existing document, during they extend it, after they have a richer brief.',
+    'Session picker, recent files, and naming ideas.',
+    'Store local markdown on disk',
+    '1'
+  ]);
+
+  const ideate = spawnSync(node, [cli, 'ideate'], {
+    cwd: dir,
+    env: { ...process.env, ASDF_SCRIPTED_ANSWERS: answers },
+    encoding: 'utf8'
+  });
+
+  assert.equal(ideate.status, 0, ideate.stderr || ideate.stdout);
+  const content = await readFile(output, 'utf8');
+  assert.match(content, /A local-first idea CLI/);
+  assert.match(content, /## Discovery Update/);
+  assert.match(content, /resume yesterday idea session/i);
 });
