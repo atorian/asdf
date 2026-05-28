@@ -9,13 +9,19 @@
     "dev": "tsx src/cli.ts",
     "test:integration": "node --test test/integration.test.mjs",
     "test:session-logger": "node --test test/sessionLogger.test.mjs",
+    "test:tui-state": "node --test test/tuiState.test.mjs",
+    "test:prompt-renderer": "node --test test/promptRenderer.test.mjs",
     "test:openrouter": "node --test test/openrouter.test.mjs",
     "test:acceptance": "node --test test/acceptance.test.mjs",
-    "test": "npm run test:integration && npm run test:session-logger && npm run test:openrouter && npm run test:acceptance"
+    "test": "npm run test:integration && npm run test:session-logger && npm run test:tui-state && npm run test:prompt-renderer && npm run test:openrouter && npm run test:acceptance"
   },
   "dependencies": {
+    "@types/react": "^19.2.15",
     "commander": "^12.1.0",
-    "dotenv": "^16.4.7"
+    "dotenv": "^16.4.7",
+    "ink": "^7.0.4",
+    "ink-text-input": "^6.0.0",
+    "react": "^19.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

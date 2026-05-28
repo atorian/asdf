@@ -4,6 +4,7 @@ import type { DiscoveryAnswer, DiscoveryQuestion, DiscoveryRound, LlmClient, Req
 import { createPrompt } from './io.js';
 import { createTheme } from './theme.js';
 import type { SessionLoggerLike } from './sessionLogger.js';
+import type { InkPromptStatus } from './inkPrompt.js';
 
 const INTERVIEW_QUESTIONS = [
   'What is the app idea in one paragraph?',
@@ -22,6 +23,7 @@ const MAX_QUESTIONS_PER_ROUND = 5;
 
 type FlowOptions = {
   logger?: SessionLoggerLike;
+  tuiStatus?: InkPromptStatus;
 };
 
 async function fileExists(path: string): Promise<boolean> {
@@ -70,9 +72,12 @@ async function askDiscoveryRound(
     return false;
   }
 
-  console.log(`\n${theme.followUpRound(state.discoveryRounds.length)}`);
-  for (const question of questions) {
-    const answer = await askDiscoveryQuestion(ui, question);
+  if (!ui.isTui) console.log(`\n${theme.followUpRound(state.discoveryRounds.length)}`);
+  for (const [index, question] of questions.entries()) {
+    const answer = await askDiscoveryQuestion(ui, question, {
+      answered: index,
+      total: questions.length,
+    });
     state.discoveryAnswers.push(answer);
   }
 
@@ -82,11 +87,15 @@ async function askDiscoveryRound(
 async function askDiscoveryQuestion(
   ui: ReturnType<typeof createPrompt>,
   question: DiscoveryQuestion,
+  progress: { answered: number; total: number },
 ): Promise<DiscoveryAnswer> {
   const answer = await ui.choose({
     question: question.text,
     rationale: question.rationale,
     choices: question.choices,
+  }, {
+    title: 'discovery',
+    progress,
   });
 
   return {
@@ -148,13 +157,16 @@ export async function runIdeationFlow(
   options: FlowOptions = {},
 ): Promise<void> {
   const theme = createTheme();
-  const ui = createPrompt({ theme, logger: options.logger });
+  const ui = createPrompt({ theme, logger: options.logger, tuiStatus: options.tuiStatus });
   const out = resolve(outputPath);
   try {
     if (outputPath === DEFAULT_PRODUCT_DESCRIPTION_PATH && await fileExists(out)) {
-      console.log(theme.banner('Continue product discovery'));
+      if (!ui.isTui) console.log(theme.banner('Continue product discovery'));
       const existingDescription = await readFile(out, 'utf8');
-      const answer = await ui.ask(CONTINUE_QUESTION);
+      const answer = await ui.ask(CONTINUE_QUESTION, {
+        title: 'continue discovery',
+        progress: { answered: 0, total: 1 },
+      });
       const state: RequirementState = {
         ideaSummary: `${existingDescription}\n\n${CONTINUE_QUESTION}\n${answer}`,
         interviewAnswers: [{ question: CONTINUE_QUESTION, answer }],
@@ -170,11 +182,17 @@ export async function runIdeationFlow(
       return;
     }
 
-    console.log(theme.banner('Ideation flow'));
+    if (!ui.isTui) console.log(theme.banner('Ideation flow'));
     const interviewAnswers: RequirementAnswer[] = [];
 
     for (const [index, question] of INTERVIEW_QUESTIONS.entries()) {
-      const answer = await ui.ask(theme.question(index + 1, INTERVIEW_QUESTIONS.length, question));
+      const answer = await ui.ask(question, {
+        title: 'ideation',
+        progress: {
+          answered: index,
+          total: INTERVIEW_QUESTIONS.length,
+        },
+      });
       interviewAnswers.push({ question, answer });
     }
 

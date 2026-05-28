@@ -4,10 +4,49 @@ import { Command } from 'commander';
 import { DEFAULT_PRODUCT_DESCRIPTION_PATH, runIdeationFlow, runRefineFlow } from './flow.js';
 import { createLlmFromEnv } from './provider.js';
 import { SessionLogger } from './sessionLogger.js';
+import { TokenUsageTracker } from './tokenUsage.js';
+import type { LlmClient } from './types.js';
 
 const program = new Command();
-const logger = new SessionLogger();
-const llm = createLlmFromEnv(process.env, logger);
+
+type SessionRuntime = {
+  logger: SessionLogger;
+  llm: LlmClient;
+  usageTracker: TokenUsageTracker;
+};
+
+function modelName(): string {
+  if ((process.env.ASDF_LLM ?? 'mock') === 'openrouter') return process.env.OPENROUTER_MODEL ?? 'openai/gpt-4o-mini';
+  return 'mock';
+}
+
+async function withSession(command: string, data: Record<string, unknown>, run: (runtime: SessionRuntime) => Promise<void>): Promise<void> {
+  const logger = new SessionLogger();
+  const usageTracker = new TokenUsageTracker(process.stdout.isTTY ? () => {} : console.log);
+
+  await logger.log('session_start', {
+    command,
+    provider: process.env.ASDF_LLM ?? 'mock',
+    cwd: process.cwd(),
+    logPath: logger.filePath,
+    ...data,
+  });
+
+  try {
+    const llm = createLlmFromEnv(process.env, { logger, usageTracker });
+    await run({ logger, llm, usageTracker });
+    await logger.log('session_end', {
+      usage: usageTracker.snapshot(),
+    });
+  } catch (error) {
+    await logger.log('session_error', {
+      message: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error ? error.stack : undefined,
+      usage: usageTracker.snapshot(),
+    });
+    throw error;
+  }
+}
 
 program
   .name('asdf')
@@ -19,14 +58,17 @@ program
   .description('Run interview-driven ideation and write product description file')
   .option('-o, --output <path>', 'Output markdown file', DEFAULT_PRODUCT_DESCRIPTION_PATH)
   .action(async (options: { output: string }) => {
-    await logger.log('session_start', {
-      command: 'ideate',
-      provider: process.env.ASDF_LLM ?? 'mock',
-      cwd: process.cwd(),
-      outputPath: options.output,
-      logPath: logger.filePath,
+    await withSession('ideate', { outputPath: options.output }, async ({ logger, llm, usageTracker }) => {
+      await runIdeationFlow(llm, options.output, {
+        logger,
+        tuiStatus: {
+          provider: process.env.ASDF_LLM ?? 'mock',
+          model: modelName(),
+          logPath: logger.filePath,
+          usageTracker,
+        },
+      });
     });
-    await runIdeationFlow(llm, options.output, { logger });
   });
 
 program
@@ -34,20 +76,12 @@ program
   .description('Read product description and report critical requirement holes/conflicts')
   .option('-i, --input <path>', 'Input markdown file', DEFAULT_PRODUCT_DESCRIPTION_PATH)
   .action(async (options: { input: string }) => {
-    await logger.log('session_start', {
-      command: 'refine',
-      provider: process.env.ASDF_LLM ?? 'mock',
-      cwd: process.cwd(),
-      inputPath: options.input,
-      logPath: logger.filePath,
+    await withSession('refine', { inputPath: options.input }, async ({ logger, llm }) => {
+      await runRefineFlow(llm, options.input, { logger });
     });
-    await runRefineFlow(llm, options.input, { logger });
   });
 
-program.parseAsync(process.argv).catch(async (error: unknown) => {
-  await logger.log('session_error', {
-    message: error instanceof Error ? error.message : String(error),
-    stack: error instanceof Error ? error.stack : undefined,
-  });
-  throw error;
+program.parseAsync(process.argv).catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
 });

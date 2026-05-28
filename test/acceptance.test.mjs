@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -76,4 +76,34 @@ test('cli ideate continues existing docs product description', async () => {
   assert.match(content, /A local-first idea CLI/);
   assert.match(content, /## Discovery Update/);
   assert.match(content, /resume yesterday idea session/i);
+});
+
+test('cli writes a session log when provider configuration fails', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'asdf-acc-'));
+  const cli = join(process.cwd(), 'dist', 'cli.js');
+
+  const ideate = spawnSync(node, [cli, 'ideate'], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      ASDF_LLM: 'openrouter',
+      OPENROUTER_API_KEY: 'not-an-openrouter-key',
+    },
+    encoding: 'utf8'
+  });
+
+  assert.notEqual(ideate.status, 0);
+
+  const sessionDir = join(dir, 'docs', 'sessions');
+  const files = await readdir(sessionDir);
+  assert.equal(files.length, 1);
+
+  const events = (await readFile(join(sessionDir, files[0]), 'utf8'))
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+
+  assert.equal(events[0].type, 'session_start');
+  assert.equal(events.at(-1).type, 'session_error');
+  assert.match(events.at(-1).data.message, /OPENROUTER_API_KEY appears malformed/);
 });

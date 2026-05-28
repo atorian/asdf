@@ -4,6 +4,8 @@ export type TokenUsage = {
   totalTokens: number;
 };
 
+export type TokenUsageListener = (usage: TokenUsage) => void;
+
 type OpenRouterUsage = {
   prompt_tokens?: number;
   completion_tokens?: number;
@@ -18,6 +20,7 @@ const EMPTY_USAGE: TokenUsage = {
 
 export class TokenUsageTracker {
   private total: TokenUsage = { ...EMPTY_USAGE };
+  private readonly listeners = new Set<TokenUsageListener>();
 
   constructor(private readonly report: (line: string) => void = console.log) {}
 
@@ -40,9 +43,23 @@ export class TokenUsageTracker {
       `[usage] ${label}: prompt=${current.promptTokens} completion=${current.completionTokens} total=${current.totalTokens} | ` +
         `session prompt=${this.total.promptTokens} completion=${this.total.completionTokens} total=${this.total.totalTokens}`,
     );
+    this.emit();
   }
 
   snapshot(): TokenUsage {
     return { ...this.total };
+  }
+
+  subscribe(listener: TokenUsageListener): () => void {
+    this.listeners.add(listener);
+    listener(this.snapshot());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    const snapshot = this.snapshot();
+    for (const listener of this.listeners) listener(snapshot);
   }
 }

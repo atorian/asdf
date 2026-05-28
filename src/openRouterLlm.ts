@@ -313,6 +313,12 @@ export class OpenRouterLlm implements LlmClient {
     }
 
     this.usageTracker.record(label, body.usage);
+    await this.logger?.log('llm_usage', {
+      provider: 'openrouter',
+      label,
+      usage: body.usage,
+      session: this.usageTracker.snapshot(),
+    });
     const content = contentToString(body.choices?.[0]?.message?.content);
     if (!content) throw new Error('OpenRouter response did not include message content.');
     return content;
