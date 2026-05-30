@@ -1,6 +1,6 @@
-import { access, mkdir, writeFile, readFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
-import type { DiscoveryAnswer, DiscoveryQuestion, DiscoveryRound, LlmClient, RequirementAnswer, RequirementState } from './types.js';
+import { access, mkdir, readdir, unlink, writeFile, readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import type { DiscoveryAnswer, DiscoveryQuestion, DiscoveryRound, FeatureSpec, LlmClient, RequirementAnswer, RequirementState } from './types.js';
 import { createPrompt } from './io.js';
 import { createTheme } from './theme.js';
 import type { SessionLoggerLike } from './sessionLogger.js';
@@ -16,10 +16,17 @@ const INTERVIEW_QUESTIONS = [
 ];
 
 export const DEFAULT_PRODUCT_DESCRIPTION_PATH = 'docs/product-description.md';
+export const DEFAULT_FEATURES_DIR = 'docs/features';
 
 const CONTINUE_QUESTION = 'Got a new idea, change, or example to add?';
+const PLAN_FEATURES_QUESTION = 'Generate a feature list now? (y/n)';
+const OVERWRITE_FEATURES_QUESTION = 'Features already exist. Overwrite them? (y/n)';
 const MAX_DISCOVERY_ROUNDS = 5;
 const MAX_QUESTIONS_PER_ROUND = 5;
+
+function isYes(answer: string): boolean {
+  return /^y(es)?$/i.test(answer.trim());
+}
 
 type FlowOptions = {
   logger?: SessionLoggerLike;
@@ -211,7 +218,118 @@ export async function runIdeationFlow(
     await ensureParentDirectory(out);
     await writeFile(out, description, 'utf8');
     await options.logger?.log('product_description_saved', { path: out });
-    console.log(`\n${theme.success(`Saved product description to ${theme.path(out)}`)}`);
+    const savedMessage = `Saved product description to ${theme.path(out)}`;
+    console.log(`\n${theme.success(savedMessage)}`);
+
+    const planAnswer = await ui.ask(PLAN_FEATURES_QUESTION, {
+      title: 'plan features',
+      progress: { answered: 0, total: 1 },
+    });
+    if (isYes(planAnswer)) {
+      if (!ui.isTui) console.log(theme.banner('Plan features'));
+      await generateFeatures(llm, description, DEFAULT_FEATURES_DIR, ui, theme, options.logger);
+    } else {
+      await options.logger?.log('plan_features_skipped', {});
+      console.log(theme.dim('Run `asdf features` when you are ready to plan features.'));
+    }
+  } finally {
+    ui.close();
+  }
+}
+
+async function listFeatureFiles(dir: string): Promise<string[]> {
+  try {
+    const entries = await readdir(dir);
+    return entries.filter((name) => name.endsWith('.md'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+function renderFeatureFile(feature: FeatureSpec): string {
+  const behaviors = feature.behaviors.map((behavior) => `- [ ] ${behavior}`).join('\n');
+  return `# ${feature.title}\n\n${feature.summary}\n\n## Behaviors\n${behaviors}\n`;
+}
+
+function renderFeaturesIndex(features: FeatureSpec[]): string {
+  const lines = features.map((feature) => `- [ ] [${feature.title}](./${feature.slug}.md) — ${feature.summary}`);
+  return `# Features\n\n${lines.join('\n')}\n`;
+}
+
+async function generateFeatures(
+  llm: LlmClient,
+  description: string,
+  featuresDir: string,
+  ui: ReturnType<typeof createPrompt>,
+  theme: ReturnType<typeof createTheme>,
+  logger?: SessionLoggerLike,
+): Promise<void> {
+  const absDir = resolve(featuresDir);
+  const existing = await listFeatureFiles(absDir);
+  if (existing.length > 0) {
+    const overwrite = await ui.ask(OVERWRITE_FEATURES_QUESTION, {
+      title: 'plan features',
+      progress: { answered: 0, total: 1 },
+    });
+    if (!isYes(overwrite)) {
+      await logger?.log('features_overwrite_declined', { path: absDir, existing });
+      console.log(theme.warning(`Kept existing features in ${theme.path(absDir)}.`));
+      return;
+    }
+    await Promise.all(existing.map((name) => unlink(join(absDir, name))));
+    await logger?.log('features_overwrite_cleared', { path: absDir, removed: existing });
+  }
+
+  console.log(theme.dim('Asking the model to propose user-facing features...'));
+  const features = await llm.proposeFeatures({ description });
+  if (features.length === 0) {
+    await logger?.log('features_empty', { path: absDir });
+    console.log(theme.warning('LLM returned no features.'));
+    return;
+  }
+  console.log(theme.dim(`Received ${features.length} proposed feature(s). Writing files...`));
+
+  await mkdir(absDir, { recursive: true });
+  for (const feature of features) {
+    const filePath = join(absDir, `${feature.slug}.md`);
+    await writeFile(filePath, renderFeatureFile(feature), 'utf8');
+    console.log(theme.bullet(`${feature.slug}.md`));
+  }
+  const indexPath = join(absDir, 'index.md');
+  await writeFile(indexPath, renderFeaturesIndex(features), 'utf8');
+  await logger?.log('features_written', {
+    path: absDir,
+    count: features.length,
+    slugs: features.map((feature) => feature.slug),
+  });
+  console.log(theme.success(`Wrote ${features.length} feature file(s) and index to ${theme.path(absDir)}.`));
+}
+
+export async function runFeaturesFlow(
+  llm: LlmClient,
+  descriptionPath = DEFAULT_PRODUCT_DESCRIPTION_PATH,
+  featuresDir = DEFAULT_FEATURES_DIR,
+  options: FlowOptions = {},
+): Promise<void> {
+  const theme = createTheme();
+  const ui = createPrompt({ theme, logger: options.logger, tuiStatus: options.tuiStatus });
+  const absInput = resolve(descriptionPath);
+  try {
+    if (!ui.isTui) console.log(theme.banner('Plan features'));
+    let description: string;
+    try {
+      description = await readFile(absInput, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        console.log(theme.warning(`No product description at ${theme.path(absInput)}. Run \`asdf ideate\` first.`));
+        await options.logger?.log('features_no_description', { path: absInput });
+        return;
+      }
+      throw error;
+    }
+    console.log(theme.success(`Found product description at ${theme.path(absInput)} (${description.length} chars).`));
+    await generateFeatures(llm, description, featuresDir, ui, theme, options.logger);
   } finally {
     ui.close();
   }

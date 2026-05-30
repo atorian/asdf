@@ -1,4 +1,4 @@
-import type { DiscoveryAnswer, DiscoveryRound, LlmClient, RequirementAnswer, RequirementState } from './types.js';
+import type { DiscoveryAnswer, DiscoveryRound, FeatureSpec, LlmClient, RequirementAnswer, RequirementState } from './types.js';
 
 function hasAnswerForBranch(answers: DiscoveryAnswer[], branch: string): boolean {
   return answers.some((answer) => answer.branch === branch);
@@ -113,5 +113,37 @@ export class SmallContextMockLlm implements LlmClient {
     if (!text.includes('user')) gaps.push('Primary user definition appears missing or too vague.');
 
     return gaps;
+  }
+
+  async proposeFeatures(_input: { description: string }): Promise<FeatureSpec[]> {
+    return [
+      {
+        slug: 'capture-initial-idea',
+        title: 'Capture initial idea',
+        summary: 'A user can describe a rough product idea and receive a structured product description back.',
+        behaviors: [
+          'User answers a sequence of guided ideation questions in the terminal.',
+          'User sees the resulting product description saved as a markdown file they can open and edit.',
+        ],
+      },
+      {
+        slug: 'plan-features',
+        title: 'Plan features from idea',
+        summary: 'A user can turn an existing product description into a working feature list.',
+        behaviors: [
+          'User asks the tool to plan features from the current description and sees confirmation that it ran.',
+          'User opens per-feature markdown files describing what each feature lets people do.',
+        ],
+      },
+      {
+        slug: 'track-progress',
+        title: 'Track per-feature progress',
+        summary: 'A user can see which feature behaviors are already working and which are still pending.',
+        behaviors: [
+          'User checks off completed behaviors inside a feature file using markdown checkboxes.',
+          'User sees the same completion state reflected in the features index when they reopen it.',
+        ],
+      },
+    ];
   }
 }

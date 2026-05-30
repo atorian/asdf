@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runIdeationFlow, runRefineFlow } from '../dist/flow.js';
+import { runFeaturesFlow, runIdeationFlow, runRefineFlow } from '../dist/flow.js';
 import { SmallContextMockLlm } from '../dist/mockLlm.js';
 import { createPrompt } from '../dist/io.js';
 import { createTheme, stripAnsi } from '../dist/theme.js';
@@ -37,7 +37,8 @@ test('ideation flow writes product description with refined content', async () =
     '1',
     '1',
     '1',
-    '1'
+    '1',
+    'n'
   ]);
 
   await runIdeationFlow(new SmallContextMockLlm(), output);
@@ -67,7 +68,8 @@ test('ideation flow creates docs product description by default', async () => {
       '1',
       '1',
       '1',
-      '1'
+      '1',
+      'n'
     ]);
 
     await runIdeationFlow(new SmallContextMockLlm());
@@ -266,6 +268,7 @@ test('ideation flow stores selected choices and free text discovery answers', as
     '1',
     '1',
     '1',
+    'n',
   ]);
 
   await runIdeationFlow(new SmallContextMockLlm(), output, {
@@ -303,6 +306,7 @@ test('ideation flow stops after five structured discovery rounds', async () => {
     '1',
     '1',
     '1',
+    'n',
   ]);
 
   await runIdeationFlow(llm, output, {
@@ -318,6 +322,83 @@ test('ideation flow stops after five structured discovery rounds', async () => {
   );
   const content = await readFile(output, 'utf8');
   assert.match(content, /discoveryAnswerCount":5/);
+});
+
+test('features flow writes per-feature markdown files and an index from the description', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'asdf-int-'));
+  const docsDir = join(dir, 'docs');
+  const productDescription = join(docsDir, 'product-description.md');
+  const featuresDir = join(docsDir, 'features');
+  await mkdir(docsDir, { recursive: true });
+  await writeFile(productDescription, '# Product Description\n\nA CLI for product discovery and feature planning.\n', 'utf8');
+
+  await runFeaturesFlow(new SmallContextMockLlm(), productDescription, featuresDir);
+
+  const index = await readFile(join(featuresDir, 'index.md'), 'utf8');
+  assert.match(index, /# Features/);
+  assert.match(index, /\[ \] \[Capture initial idea\]\(\.\/capture-initial-idea\.md\)/);
+  assert.match(index, /\[ \] \[Plan features from idea\]\(\.\/plan-features\.md\)/);
+
+  const captureIdea = await readFile(join(featuresDir, 'capture-initial-idea.md'), 'utf8');
+  assert.match(captureIdea, /# Capture initial idea/);
+  assert.match(captureIdea, /## Behaviors/);
+  assert.match(captureIdea, /- \[ \] User answers a sequence of guided ideation questions/);
+
+  const planFeatures = await readFile(join(featuresDir, 'plan-features.md'), 'utf8');
+  assert.match(planFeatures, /- \[ \] User asks the tool to plan features/);
+});
+
+test('features flow keeps existing files when overwrite is declined', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'asdf-int-'));
+  const docsDir = join(dir, 'docs');
+  const productDescription = join(docsDir, 'product-description.md');
+  const featuresDir = join(docsDir, 'features');
+  await mkdir(featuresDir, { recursive: true });
+  await writeFile(productDescription, '# Product Description\n\nA CLI for product discovery.\n', 'utf8');
+  await writeFile(join(featuresDir, 'keep-me.md'), '# Keep me\n\nHand-written feature notes.\n', 'utf8');
+
+  withScriptedAnswers(['n']);
+  try {
+    await runFeaturesFlow(new SmallContextMockLlm(), productDescription, featuresDir);
+  } finally {
+    delete process.env.ASDF_SCRIPTED_ANSWERS;
+  }
+
+  const kept = await readFile(join(featuresDir, 'keep-me.md'), 'utf8');
+  assert.match(kept, /Hand-written feature notes/);
+  await assert.rejects(readFile(join(featuresDir, 'index.md'), 'utf8'));
+});
+
+test('ideation flow chains into features when prompted', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'asdf-int-'));
+
+  await withWorkingDirectory(dir, async () => {
+    withScriptedAnswers([
+      'A CLI that interviews founders and outputs product requirements.',
+      'Solo indie hackers',
+      'They have many rough ideas but struggle to turn them into concrete product descriptions',
+      'A founder describes a rough product idea, answers usage-example questions, and receives a markdown description',
+      'Before using it they have scattered notes, during the session they describe example usage, after it they have a clearer idea file',
+      'Interview styles, saved sessions, idea comparison, and later planning workflows',
+      '1',
+      '1',
+      '1',
+      '1',
+      '1',
+      'y',
+    ]);
+
+    try {
+      await runIdeationFlow(new SmallContextMockLlm());
+    } finally {
+      delete process.env.ASDF_SCRIPTED_ANSWERS;
+    }
+
+    const index = await readFile(join(dir, 'docs', 'features', 'index.md'), 'utf8');
+    assert.match(index, /Capture initial idea/);
+    const captureIdea = await readFile(join(dir, 'docs', 'features', 'capture-initial-idea.md'), 'utf8');
+    assert.match(captureIdea, /## Behaviors/);
+  });
 });
 
 test('theme can render colored interactive labels and plain scripted labels', () => {

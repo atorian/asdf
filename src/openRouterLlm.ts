@@ -2,6 +2,7 @@ import type {
   DiscoveryAnswer,
   DiscoveryQuestion,
   DiscoveryRound,
+  FeatureSpec,
   LlmClient,
   RequirementAnswer,
   RequirementState,
@@ -101,6 +102,37 @@ function normalizeDiscoveryRound(value: Record<string, unknown>): DiscoveryRound
     done: value.done === true,
     questions: questions.flatMap((question) => normalizeDiscoveryQuestion(question)).slice(0, 5),
   };
+}
+
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
+function normalizeFeatures(value: Record<string, unknown>): FeatureSpec[] {
+  const features = Array.isArray(value.features) ? value.features : [];
+  const seen = new Set<string>();
+  const result: FeatureSpec[] = [];
+  for (const candidate of features) {
+    if (!candidate || typeof candidate !== 'object') continue;
+    const f = candidate as Record<string, unknown>;
+    if (typeof f.title !== 'string' || typeof f.summary !== 'string') continue;
+    const behaviors = stringArray(f.behaviors);
+    if (behaviors.length === 0) continue;
+    const rawSlug = typeof f.slug === 'string' && f.slug.trim().length > 0 ? f.slug : f.title;
+    let slug = slugify(rawSlug);
+    if (!slug) continue;
+    let suffix = 2;
+    while (seen.has(slug)) {
+      slug = `${slugify(rawSlug)}-${suffix++}`;
+    }
+    seen.add(slug);
+    result.push({ slug, title: f.title.trim(), summary: f.summary.trim(), behaviors });
+  }
+  return result;
 }
 
 function normalizeDiscoveryQuestion(value: unknown): DiscoveryQuestion[] {
@@ -225,6 +257,72 @@ export class OpenRouterLlm implements LlmClient {
         ].join('\n'),
       },
     ]);
+  }
+
+  async proposeFeatures(input: { description: string }): Promise<FeatureSpec[]> {
+    const body = await this.chatJson('proposeFeatures', [
+      { role: 'system', content: DISCOVERY_SYSTEM_PROMPT },
+      {
+        role: 'user',
+        content: [
+          'Propose a feature list for the product described below.',
+          'Frame every feature strictly from the user\'s perspective and observable behavior.',
+          'A feature is something the user can do or experience, not an implementation chunk.',
+          '',
+          'Hard rule for every behavior: a tester must be able to confirm or deny it by watching a single session. If the statement cannot be verified by observing a concrete action, screen, file, or output, it does not belong.',
+          '',
+          'Forbidden categories:',
+          '- Implementation/internal work: "create a data model", "implement", "build", "design", "store X in Y", "expose an API", "add a service", "set up infrastructure".',
+          '- Perception, positioning, mental models, or marketing framing: "user sees the workspace as ...", "user feels ...", "user experiences ... rather than ...", "user perceives ...", "instead of ...", "rather than a collection of ...". These describe how the user thinks about the product, not what they do or get.',
+          '- Vague capability claims with no concrete object: "user gets value", "user works efficiently", "system is reliable".',
+          '',
+          'Good examples (concrete, verifiable):',
+          '- "User runs `asdf features` and sees a confirmation that N feature files were written."',
+          '- "Admin opens the audit log and sees an entry for each release approval in the last 30 days."',
+          '- "Reviewer rejects a merge request and the author receives the rejection comment in their merge request view."',
+          '',
+          'For each feature provide:',
+          '- slug: kebab-case identifier.',
+          '- title: short noun phrase naming the user-facing capability.',
+          '- summary: one sentence starting with "A user can ..." describing a concrete capability (not a perception). Avoid "the user sees X as Y".',
+          '- behaviors: 2-6 verifiable user-observable actions or outcomes. Start each with the actor (e.g., "User ...", "Admin ...", "Reviewer ..."). Each must describe a specific action taken or a specific artifact/screen/output produced.',
+          '',
+          'Return between 3 and 12 features. Cover the product\'s user-facing surface. Skip MVP scoping.',
+          '',
+          input.description,
+        ].join('\n'),
+      },
+    ], {
+      name: 'feature_list',
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['features'],
+        properties: {
+          features: {
+            type: 'array',
+            minItems: 1,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['slug', 'title', 'summary', 'behaviors'],
+              properties: {
+                slug: { type: 'string' },
+                title: { type: 'string' },
+                summary: { type: 'string' },
+                behaviors: {
+                  type: 'array',
+                  minItems: 1,
+                  items: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    return normalizeFeatures(body);
   }
 
   async reviewDescription(input: { description: string }): Promise<string[]> {

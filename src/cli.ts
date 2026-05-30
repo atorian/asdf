@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import 'dotenv/config';
 import { Command } from 'commander';
-import { DEFAULT_PRODUCT_DESCRIPTION_PATH, runIdeationFlow, runRefineFlow } from './flow.js';
+import { DEFAULT_FEATURES_DIR, DEFAULT_PRODUCT_DESCRIPTION_PATH, runFeaturesFlow, runIdeationFlow, runRefineFlow } from './flow.js';
 import { createLlmFromEnv } from './provider.js';
 import { SessionLogger } from './sessionLogger.js';
 import { TokenUsageTracker } from './tokenUsage.js';
@@ -60,6 +60,25 @@ program
   .action(async (options: { output: string }) => {
     await withSession('ideate', { outputPath: options.output }, async ({ logger, llm, usageTracker }) => {
       await runIdeationFlow(llm, options.output, {
+        logger,
+        tuiStatus: {
+          provider: process.env.ASDF_LLM ?? 'mock',
+          model: modelName(),
+          logPath: logger.filePath,
+          usageTracker,
+        },
+      });
+    });
+  });
+
+program
+  .command('features')
+  .description('Generate a feature list and per-feature task checklists from the product description')
+  .option('-i, --input <path>', 'Input product description markdown file', DEFAULT_PRODUCT_DESCRIPTION_PATH)
+  .option('-d, --dir <path>', 'Output features directory', DEFAULT_FEATURES_DIR)
+  .action(async (options: { input: string; dir: string }) => {
+    await withSession('features', { inputPath: options.input, featuresDir: options.dir }, async ({ logger, llm, usageTracker }) => {
+      await runFeaturesFlow(llm, options.input, options.dir, {
         logger,
         tuiStatus: {
           provider: process.env.ASDF_LLM ?? 'mock',

@@ -34,6 +34,13 @@ export type RequirementState = {
   discoveryRounds: DiscoveryRound[];
 };
 
+export type FeatureSpec = {
+  slug: string;
+  title: string;
+  summary: string;
+  behaviors: string[];
+};
+
 export type LlmClient = {
   nextDiscoveryRound(input: {
     ideaSummary: string;
@@ -43,4 +50,5 @@ export type LlmClient = {
   }): Promise<DiscoveryRound>;
   finalizeDescription(input: RequirementState): Promise<string>;
   reviewDescription(input: { description: string }): Promise<string[]>;
+  proposeFeatures(input: { description: string }): Promise<FeatureSpec[]>;
 };

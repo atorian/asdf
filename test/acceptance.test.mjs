@@ -23,7 +23,8 @@ test('cli ideate and refine commands run end-to-end', async () => {
     'Store local markdown on disk',
     '1',
     '2',
-    '3'
+    '3',
+    'n'
   ]);
 
   const ideate = spawnSync(node, [cli, 'ideate'], {
@@ -76,6 +77,36 @@ test('cli ideate continues existing docs product description', async () => {
   assert.match(content, /A local-first idea CLI/);
   assert.match(content, /## Discovery Update/);
   assert.match(content, /resume yesterday idea session/i);
+});
+
+test('cli features command writes feature files and index from existing description', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'asdf-acc-'));
+  const docsDir = join(dir, 'docs');
+  const productDescription = join(docsDir, 'product-description.md');
+  const featuresDir = join(docsDir, 'features');
+  const cli = join(process.cwd(), 'dist', 'cli.js');
+
+  await mkdir(docsDir, { recursive: true });
+  await writeFile(productDescription, '# Product Description\n\nA CLI for product discovery and feature planning.\n', 'utf8');
+
+  const features = spawnSync(node, [cli, 'features'], {
+    cwd: dir,
+    env: { ...process.env, ASDF_SCRIPTED_ANSWERS: JSON.stringify([]) },
+    encoding: 'utf8'
+  });
+
+  assert.equal(features.status, 0, features.stderr || features.stdout);
+  const index = await readFile(join(featuresDir, 'index.md'), 'utf8');
+  assert.match(index, /# Features/);
+  assert.match(index, /Capture initial idea/);
+  assert.match(index, /Plan features from idea/);
+
+  const planFeatures = await readFile(join(featuresDir, 'plan-features.md'), 'utf8');
+  assert.match(planFeatures, /## Behaviors/);
+  assert.match(planFeatures, /- \[ \] User asks the tool to plan features/);
+  assert.match(features.stdout, /Found product description/);
+  assert.match(features.stdout, /Asking the model/);
+  assert.match(features.stdout, /Wrote 3 feature file/);
 });
 
 test('cli writes a session log when provider configuration fails', async () => {
