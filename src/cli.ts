@@ -2,6 +2,7 @@
 import 'dotenv/config';
 import { Command } from 'commander';
 import { DEFAULT_FEATURES_DIR, DEFAULT_PRODUCT_DESCRIPTION_PATH, DEFAULT_TECH_DIR, runFeaturesFlow, runIdeationFlow, runPlanFlow, runRefineFlow, runTechFlow } from './flow.js';
+import { createTheme } from './theme.js';
 import { createLlmFromEnv } from './provider.js';
 import { SessionLogger } from './sessionLogger.js';
 import { TokenUsageTracker } from './tokenUsage.js';
@@ -140,6 +141,12 @@ program
   });
 
 program.parseAsync(process.argv).catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : String(error));
+  const theme = createTheme();
+  const message = error instanceof Error ? error.message : String(error);
+  // Force a newline first so the error isn't glued to whatever the last in-flow log line was.
+  console.error(`\n${theme.warning(message)}`);
+  if (process.env.ASDF_DEBUG === '1' && error instanceof Error && error.stack) {
+    console.error(error.stack);
+  }
   process.exitCode = 1;
 });

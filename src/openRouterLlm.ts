@@ -944,6 +944,12 @@ export class OpenRouterLlm implements LlmClient {
       throw new Error(body.error?.message ?? `OpenRouter request failed with HTTP ${response.status}`);
     }
 
+    // OpenRouter sometimes returns HTTP 200 with an `error` object instead of `choices`
+    // (rate limits, upstream provider errors, content filtering, etc.). Surface the message.
+    if (body.error?.message) {
+      throw new Error(`OpenRouter error (model "${this.model}"): ${body.error.message}`);
+    }
+
     this.usageTracker.record(label, body.usage);
     await this.logger?.log('llm_usage', {
       provider: 'openrouter',
@@ -952,7 +958,17 @@ export class OpenRouterLlm implements LlmClient {
       session: this.usageTracker.snapshot(),
     });
     const content = contentToString(body.choices?.[0]?.message?.content);
-    if (!content) throw new Error('OpenRouter response did not include message content.');
+    if (!content) {
+      const rawFinish = body.choices?.[0] && 'finish_reason' in body.choices[0]
+        ? (body.choices[0] as { finish_reason?: unknown }).finish_reason
+        : undefined;
+      const finishReason = typeof rawFinish === 'string'
+        ? rawFinish
+        : rawFinish === undefined
+          ? 'no choices returned'
+          : JSON.stringify(rawFinish);
+      throw new Error(`OpenRouter response had no message content (model "${this.model}", finish_reason: ${finishReason}).`);
+    }
     return content;
   }
 }
