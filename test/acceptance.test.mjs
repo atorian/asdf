@@ -109,6 +109,74 @@ test('cli features command writes feature files and index from existing descript
   assert.match(features.stdout, /Wrote 3 feature file/);
 });
 
+test('cli plan command runs a per-behavior spec interview and writes a spec markdown file', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'asdf-acc-'));
+  const featuresDir = join(dir, 'docs', 'features');
+  const featurePath = join(featuresDir, 'capture-initial-idea.md');
+  const specPath = join(featuresDir, 'capture-initial-idea-spec-1.md');
+  const productDescription = join(dir, 'docs', 'product-description.md');
+  const cli = join(process.cwd(), 'dist', 'cli.js');
+
+  await mkdir(featuresDir, { recursive: true });
+  await writeFile(
+    featurePath,
+    '# Capture initial idea\n\nA user can describe a rough product idea and receive a structured product description back.\n\n## Behaviors\n- [ ] User answers a sequence of guided ideation questions in the terminal.\n- [ ] User sees the resulting product description saved as a markdown file they can open and edit.\n',
+    'utf8',
+  );
+  await writeFile(productDescription, '# Product Description\n\nA CLI for product discovery.\n', 'utf8');
+
+  // Behavior pick = 1, then 4 spec discovery answers.
+  const plan = spawnSync(node, [cli, 'plan', 'capture-initial-idea'], {
+    cwd: dir,
+    env: { ...process.env, ASDF_SCRIPTED_ANSWERS: JSON.stringify(['1', '1', '1', '1', '1']) },
+    encoding: 'utf8'
+  });
+
+  assert.equal(plan.status, 0, plan.stderr || plan.stdout);
+  assert.match(plan.stdout, /Found feature/);
+  assert.match(plan.stdout, /Planning behavior 1/);
+  assert.match(plan.stdout, /Saved spec to/);
+  const spec = await readFile(specPath, 'utf8');
+  assert.match(spec, /# Capture initial idea: behavior 1 Spec/);
+  assert.match(spec, /## Behavior/);
+  assert.match(spec, /## Resolved Design Decisions/);
+});
+
+test('cli tech command writes stack.md and principles.md from existing features', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'asdf-acc-'));
+  const featuresDir = join(dir, 'docs', 'features');
+  const techDir = join(dir, 'docs', 'tech');
+  const productDescription = join(dir, 'docs', 'product-description.md');
+  const cli = join(process.cwd(), 'dist', 'cli.js');
+
+  await mkdir(featuresDir, { recursive: true });
+  await writeFile(
+    join(featuresDir, 'index.md'),
+    '# Features\n\n1. [ ] [Sample feature](./sample-feature.md) — first\n',
+    'utf8',
+  );
+  await writeFile(
+    join(featuresDir, 'sample-feature.md'),
+    '# Sample feature\n\nA user can do a thing.\n\n## Behaviors\n- [ ] User runs the command.\n',
+    'utf8',
+  );
+  await writeFile(productDescription, '# Product Description\n\nA CLI for product discovery.\n', 'utf8');
+
+  const tech = spawnSync(node, [cli, 'tech'], {
+    cwd: dir,
+    env: { ...process.env, ASDF_SCRIPTED_ANSWERS: JSON.stringify(['1', '1', '1', '1']) },
+    encoding: 'utf8'
+  });
+
+  assert.equal(tech.status, 0, tech.stderr || tech.stdout);
+  assert.match(tech.stdout, /Loaded 1 feature/);
+  const stack = await readFile(join(techDir, 'stack.md'), 'utf8');
+  assert.match(stack, /^# Stack/);
+  assert.match(stack, /TypeScript on Node.js 22\+/);
+  const principles = await readFile(join(techDir, 'principles.md'), 'utf8');
+  assert.match(principles, /^# Principles/);
+});
+
 test('cli writes a session log when provider configuration fails', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'asdf-acc-'));
   const cli = join(process.cwd(), 'dist', 'cli.js');

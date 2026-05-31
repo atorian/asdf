@@ -2,10 +2,16 @@ import type {
   DiscoveryAnswer,
   DiscoveryQuestion,
   DiscoveryRound,
+  FeatureBehaviorRef,
   FeatureSpec,
   LlmClient,
   RequirementAnswer,
   RequirementState,
+  SpecReviewComment,
+  SpecState,
+  TechAnswer,
+  TechOption,
+  TechRound,
 } from './types.js';
 import type { SessionLoggerLike } from './sessionLogger.js';
 import { TokenUsageTracker } from './tokenUsage.js';
@@ -60,6 +66,28 @@ const DISCOVERY_SYSTEM_PROMPT = [
   'Provide choices that reveal plausible directions and tradeoffs.',
   'Use Yes/No questions for high-confidence guesses.',
   'Do not ask for MVP or out-of-scope decisions during ideation.',
+  'Return only the requested format.',
+].join(' ');
+
+const TECH_SYSTEM_PROMPT = [
+  'You are a pragmatic principal engineer choosing a tech stack and engineering principles for a SOURCE CODE REPOSITORY.',
+  'Scope is strictly the codebase: which languages/libraries to use, and how the developer writes, tests, structures, reviews, and ships THE APP\'S OWN SOURCE CODE.',
+  'Out of scope: the product\'s features, the end-user\'s workflows, the product\'s domain concepts, business rules, release-readiness rules, or anything a user of the product would experience.',
+  'The product description and features are context for guessing scale/complexity — never copy product-domain concepts (e.g. "story map", "release readiness", "code-owner reviews") into principles. Principles are about HOW THIS CODEBASE IS BUILT, not what the product does.',
+  'Commit to one opinionated, coherent stack. Avoid laundry lists; pick one option per decision and justify it briefly.',
+  'Principles are non-obvious engineering rules — preferences and tradeoffs the team will obey while writing source code. Skip generic platitudes.',
+  'When the user provides comments, treat them as authoritative: change choices to comply.',
+  'Return only the requested markdown.',
+].join(' ');
+
+const SPEC_SYSTEM_PROMPT = [
+  'You are a senior software engineer producing a technical design spec for a single feature.',
+  'You already know the user-facing behaviors. Focus on how the feature is built: architecture, module boundaries, data flow, file layout, dependencies, failure modes, and tests.',
+  'Interview the engineer one structured decision at a time. Walk down the design tree, resolving dependencies before details.',
+  'Avoid product/business questions and MVP scoping — that is already decided.',
+  'Ask only non-overlapping questions that reduce critical technical uncertainty.',
+  'Provide choices that reveal plausible technical directions and tradeoffs. Use Yes/No questions for high-confidence guesses.',
+  'When writing the final spec, follow DRY and YAGNI; keep units small and well-bounded; describe components, their responsibilities, and how they are tested.',
   'Return only the requested format.',
 ].join(' ');
 
@@ -133,6 +161,45 @@ function normalizeFeatures(value: Record<string, unknown>): FeatureSpec[] {
     result.push({ slug, title: f.title.trim(), summary: f.summary.trim(), behaviors });
   }
   return result;
+}
+
+function normalizeTechOption(value: unknown): TechOption | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.name !== 'string') return null;
+  const fields = ['strengths', 'weaknesses', 'opportunities', 'threats'] as const;
+  for (const f of fields) {
+    if (typeof v[f] !== 'string') return null;
+  }
+  return {
+    name: v.name.trim(),
+    strengths: (v.strengths as string).trim(),
+    weaknesses: (v.weaknesses as string).trim(),
+    opportunities: (v.opportunities as string).trim(),
+    threats: (v.threats as string).trim(),
+  };
+}
+
+function normalizeTechRound(value: Record<string, unknown>): TechRound {
+  const rawQuestions = Array.isArray(value.questions) ? value.questions : [];
+  const questions = rawQuestions.flatMap((q): TechRound['questions'] => {
+    if (!q || typeof q !== 'object') return [];
+    const obj = q as Record<string, unknown>;
+    if (typeof obj.id !== 'string' || typeof obj.text !== 'string' || typeof obj.rationale !== 'string' || typeof obj.branch !== 'string') return [];
+    const options = (Array.isArray(obj.options) ? obj.options : [])
+      .map(normalizeTechOption)
+      .filter((o): o is TechOption => o !== null)
+      .slice(0, 4);
+    if (options.length < 2) return [];
+    return [{
+      id: obj.id,
+      text: obj.text,
+      rationale: obj.rationale,
+      branch: obj.branch,
+      options,
+    }];
+  }).slice(0, 3);
+  return { done: value.done === true, questions };
 }
 
 function normalizeDiscoveryQuestion(value: unknown): DiscoveryQuestion[] {
@@ -241,6 +308,331 @@ export class OpenRouterLlm implements LlmClient {
     });
 
     return normalizeDiscoveryRound(body);
+  }
+
+  async nextSpecRound(input: {
+    feature: FeatureSpec;
+    selectedBehavior: FeatureBehaviorRef;
+    productDescription: string;
+    specAnswers: DiscoveryAnswer[];
+    previousRounds: DiscoveryRound[];
+  }): Promise<DiscoveryRound> {
+    const roundNumber = input.previousRounds.length + 1;
+    const body = await this.chatJson('nextSpecRound', [
+      { role: 'system', content: SPEC_SYSTEM_PROMPT },
+      {
+        role: 'user',
+        content: [
+          `Generate spec-discovery round ${roundNumber} focused on implementing ONLY this single behavior of feature "${input.feature.title}":`,
+          `> ${input.selectedBehavior.text}`,
+          '',
+          'Stay strictly technical and tightly scoped to this one behavior: architecture, modules, data flow, interfaces, storage, dependencies, failure modes, tests required to make this behavior work.',
+          'Do not ask about other behaviors of the same feature — they will be specced separately.',
+          'Do not re-ask product/user questions — user-facing behavior is already settled.',
+          'Each question must reduce real technical uncertainty for the engineer who will implement this behavior.',
+          'Each question MUST include 2-5 plausible choices (mutually distinct) so the user can pick one — no open-ended questions.',
+          '',
+          'Round rules:',
+          '- Round 1: you MUST return 3-5 substantive technical questions. Do NOT return done=true on round 1. Even simple behaviors have decisions worth confirming.',
+          '- Round 2+: return new non-overlapping questions, or set done=true and questions=[] when enough is known.',
+          '- Never repeat a branch that already has an answer; new questions may depend on prior answers.',
+          '',
+          `Feature context (the behavior above belongs to this feature, but the spec is for the behavior only):\n${JSON.stringify(input.feature, null, 2)}`,
+          '',
+          `Product description context:\n${input.productDescription || 'None provided.'}`,
+          '',
+          `Structured spec answers so far:\n${JSON.stringify(input.specAnswers, null, 2)}`,
+          '',
+          `Previous spec rounds:\n${JSON.stringify(input.previousRounds, null, 2)}`,
+        ].join('\n'),
+      },
+    ], {
+      name: 'spec_round',
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['done', 'questions'],
+        properties: {
+          done: { type: 'boolean' },
+          questions: {
+            type: 'array',
+            maxItems: 5,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['id', 'text', 'rationale', 'choices', 'branch', 'dependsOn'],
+              properties: {
+                id: { type: 'string' },
+                text: { type: 'string' },
+                rationale: { type: 'string' },
+                choices: {
+                  type: 'array',
+                  minItems: 2,
+                  maxItems: 5,
+                  items: { type: 'string' },
+                },
+                branch: { type: 'string' },
+                dependsOn: {
+                  type: 'array',
+                  items: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const normalized = normalizeDiscoveryRound(body);
+    if (roundNumber === 1 && normalized.questions.length === 0) {
+      const retry = await this.chatJson('nextSpecRound:retry', [
+        { role: 'system', content: SPEC_SYSTEM_PROMPT },
+        {
+          role: 'user',
+          content: [
+            'Your previous response had zero questions for round 1. That is not allowed.',
+            'Return exactly 3-5 technical spec-discovery questions about this feature.',
+            'Each question must have 2-5 mutually distinct choices and target a real implementation decision (architecture, data, interfaces, storage, failure modes, tests).',
+            '',
+            `Feature:\n${JSON.stringify(input.feature, null, 2)}`,
+          ].join('\n'),
+        },
+      ], {
+        name: 'spec_round',
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['done', 'questions'],
+          properties: {
+            done: { type: 'boolean' },
+            questions: {
+              type: 'array',
+              minItems: 3,
+              maxItems: 5,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['id', 'text', 'rationale', 'choices', 'branch', 'dependsOn'],
+                properties: {
+                  id: { type: 'string' },
+                  text: { type: 'string' },
+                  rationale: { type: 'string' },
+                  choices: { type: 'array', minItems: 2, maxItems: 5, items: { type: 'string' } },
+                  branch: { type: 'string' },
+                  dependsOn: { type: 'array', items: { type: 'string' } },
+                },
+              },
+            },
+          },
+        },
+      });
+      return { done: false, questions: normalizeDiscoveryRound(retry).questions };
+    }
+    return normalized;
+  }
+
+  async finalizeSpec(input: SpecState, options?: { onChunk?: (chunk: string) => void }): Promise<string> {
+    return this.chatStreamOrText('finalizeSpec', [
+      { role: 'system', content: SPEC_SYSTEM_PROMPT },
+      {
+        role: 'user',
+        content: [
+          `Write a clear technical design spec in markdown focused on implementing ONLY this single behavior of feature "${input.feature.title}":`,
+          `> ${input.selectedBehavior.text}`,
+          '',
+          'Use the structured spec answers as resolved decisions. Scope every section to this one behavior; do not describe how other behaviors of the same feature work.',
+          `Required sections (in order): "# ${input.feature.title}: behavior ${input.selectedBehavior.index} Spec", "## Behavior" (quote the behavior text verbatim), "## Goal", "## Architecture", "## Components", "## Data Flow", "## File Layout", "## Dependencies", "## Failure Modes", "## Testing", "## Open Implementation Questions".`,
+          'Architecture section: 2-3 sentences naming the approach for this behavior. Components: each unit with one clear responsibility and its interface. File Layout: exact file paths to create or modify. Testing: which test levels and what each verifies for this behavior.',
+          'Apply DRY and YAGNI. Do not include implementation step-by-step tasks — that belongs to a separate plan.',
+          'Do not invent decisions the user did not make; surface them in "Open Implementation Questions" instead.',
+          '',
+          JSON.stringify(input, null, 2),
+        ].join('\n'),
+      },
+    ], options?.onChunk);
+  }
+
+  async nextTechRound(input: {
+    features: FeatureSpec[];
+    productDescription: string;
+    techAnswers: TechAnswer[];
+    previousRounds: TechRound[];
+  }): Promise<TechRound> {
+    const roundNumber = input.previousRounds.length + 1;
+    const body = await this.chatJson('nextTechRound', [
+      { role: 'system', content: TECH_SYSTEM_PROMPT },
+      {
+        role: 'user',
+        content: [
+          `Generate tech-discovery round ${roundNumber} for the SOURCE CODE REPOSITORY of the product described below.`,
+          'Every question is about how the codebase is built: language, runtime, framework, storage tech, testing library, build tool, CI, deployment target, error-handling style, code-organization conventions, etc.',
+          'Do NOT ask about product features, end-user workflows, business rules, or domain concepts — those are out of scope.',
+          'Return 0-3 questions. Each question targets one specific engineering decision.',
+          'Each question MUST include 2-4 options. For every option, include a one-sentence SWOT analysis (strengths, weaknesses, opportunities, threats) so the user can pick informed.',
+          'Be concrete: name actual languages, libraries, services — not categories. Pick options that fit the product\'s implied scale.',
+          'Do not re-ask branches that already have an answer. Branches must be unique per round.',
+          '',
+          'Round rules:',
+          '- Round 1: you MUST return 2-3 substantive questions. Do NOT return done=true on round 1.',
+          '- Round 2+: return new non-overlapping questions, or set done=true and questions=[] when enough is known.',
+          '',
+          `Product description:\n${input.productDescription || '(none provided)'}`,
+          '',
+          `Features (the stack must support all of them):\n${input.features.map((f, i) => `${i + 1}. ${f.title} — ${f.summary}`).join('\n') || '(none yet)'}`,
+          '',
+          `Tech answers so far:\n${JSON.stringify(input.techAnswers, null, 2)}`,
+          '',
+          `Previous rounds:\n${JSON.stringify(input.previousRounds, null, 2)}`,
+        ].join('\n'),
+      },
+    ], {
+      name: 'tech_round',
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['done', 'questions'],
+        properties: {
+          done: { type: 'boolean' },
+          questions: {
+            type: 'array',
+            maxItems: 3,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['id', 'text', 'rationale', 'branch', 'options'],
+              properties: {
+                id: { type: 'string' },
+                text: { type: 'string' },
+                rationale: { type: 'string' },
+                branch: { type: 'string' },
+                options: {
+                  type: 'array',
+                  minItems: 2,
+                  maxItems: 4,
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['name', 'strengths', 'weaknesses', 'opportunities', 'threats'],
+                    properties: {
+                      name: { type: 'string' },
+                      strengths: { type: 'string' },
+                      weaknesses: { type: 'string' },
+                      opportunities: { type: 'string' },
+                      threats: { type: 'string' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    return normalizeTechRound(body);
+  }
+
+  async writeTechDocuments(input: {
+    features: FeatureSpec[];
+    productDescription: string;
+    techAnswers: TechAnswer[];
+  }): Promise<{ stack: string; principles: string }> {
+    const body = await this.chatJson('writeTechDocuments', [
+      { role: 'system', content: TECH_SYSTEM_PROMPT },
+      {
+        role: 'user',
+        content: [
+          'Using the tech answers below, write two markdown documents:',
+          '',
+          '## "stack"',
+          'Commits to the chosen language, runtime, frameworks, storage, testing, build, and deploy tools.',
+          'Use "## " subsections. Each line states the chosen tool with one short rationale referring back to the user\'s pick.',
+          '',
+          '## "principles"',
+          'Engineering principles for the SOURCE CODE REPOSITORY ONLY. How the developer writes, structures, tests, names, ships, and reviews this app\'s own code.',
+          '',
+          'Required topics (cover each in one short subsection):',
+          '- Code organization: file/module structure, boundary rules, what belongs together vs apart.',
+          '- Testing: which test layers, what each verifies, what level of coverage is expected.',
+          '- Error handling: how errors are raised/propagated/logged in this codebase.',
+          '- Naming & comments: identifier style, when to add comments, when not to.',
+          '- Dependencies: when a third-party library is justified vs reinventing.',
+          '- Commits & PRs: granularity, message style, review expectations.',
+          '',
+          'Hard rules — do NOT write principles about any of the following:',
+          '- Product-domain concepts (story maps, slices, releases, KPIs, incidents, evidence timelines, etc.). Those are PRODUCT requirements, not codebase principles.',
+          '- End-user workflows ("merges optimize for trunk-based dev", "release overrides require...").',
+          '- What the product does for its users or what data the product persists.',
+          '- Architecture of the PRODUCT (e.g., "Postgres is canonical, OpenSearch is derived"). Stack file is for tool choice; principles file is for *how the code is written*, not data architecture.',
+          'If you find yourself describing a feature or a product rule, delete it. Reframe as a coding rule or omit.',
+          '',
+          'Good examples of principles (style and shape):',
+          '- "Each module exports one primary type or function; if you need two unrelated things, split the file."',
+          '- "Errors are wrapped at every layer boundary with %w plus the operation name; never log-and-ignore."',
+          '- "No abstraction is introduced until the same shape appears three times."',
+          '- "Tests use the real database via Testcontainers; no DB mocks."',
+          '- "Comments explain WHY only; the WHAT must be obvious from the code."',
+          '',
+          'Both documents must be self-contained markdown starting with a single H1 ("# Stack" or "# Principles").',
+          '',
+          `Product description (CONTEXT ONLY — for guessing scale; do NOT copy concepts):\n${input.productDescription || '(none provided)'}`,
+          '',
+          `Features (CONTEXT ONLY — for guessing scale; do NOT copy concepts):\n${input.features.map((f, i) => `${i + 1}. ${f.title} — ${f.summary}`).join('\n') || '(none yet)'}`,
+          '',
+          `Tech answers (use directly):\n${JSON.stringify(input.techAnswers, null, 2)}`,
+        ].join('\n'),
+      },
+    ], {
+      name: 'tech_documents',
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['stack', 'principles'],
+        properties: {
+          stack: { type: 'string' },
+          principles: { type: 'string' },
+        },
+      },
+    });
+
+    return {
+      stack: typeof body.stack === 'string' ? body.stack : '',
+      principles: typeof body.principles === 'string' ? body.principles : '',
+    };
+  }
+
+  async rewriteSpec(
+    input: {
+      feature: FeatureSpec;
+      selectedBehavior: FeatureBehaviorRef;
+      previousSpec: string;
+      comments: SpecReviewComment[];
+    },
+    options?: { onChunk?: (chunk: string) => void },
+  ): Promise<string> {
+    const commentBlock = input.comments.length === 0
+      ? 'No comments were attached. Just polish the spec for clarity without changing the substance.'
+      : input.comments
+          .map((c, i) => `[Comment ${i + 1} at char offset ${c.position}]: ${c.text}`)
+          .join('\n');
+    return this.chatStreamOrText('rewriteSpec', [
+      { role: 'system', content: SPEC_SYSTEM_PROMPT },
+      {
+        role: 'user',
+        content: [
+          `Rewrite the spec below for feature "${input.feature.title}", behavior ${input.selectedBehavior.index}, addressing the reviewer comments.`,
+          `Behavior: ${input.selectedBehavior.text}`,
+          '',
+          'Reviewer comments (treat each as an instruction or concern to address; preserve sections the user did not comment on):',
+          commentBlock,
+          '',
+          'Return the COMPLETE revised spec markdown using the same section structure as the original. Do not include change notes or a changelog — only the revised spec.',
+          '',
+          'Previous spec:',
+          input.previousSpec,
+        ].join('\n'),
+      },
+    ], options?.onChunk);
   }
 
   async finalizeDescription(input: RequirementState): Promise<string> {
@@ -371,6 +763,148 @@ export class OpenRouterLlm implements LlmClient {
 
   private async chatText(label: string, messages: ChatMessage[]): Promise<string> {
     return this.chat(label, messages);
+  }
+
+  private async chatStreamOrText(
+    label: string,
+    messages: ChatMessage[],
+    onChunk?: (chunk: string) => void,
+  ): Promise<string> {
+    if (!onChunk) return this.chat(label, messages);
+    return this.chatStream(label, messages, onChunk);
+  }
+
+  private async chatStream(
+    label: string,
+    messages: ChatMessage[],
+    onChunk: (chunk: string) => void,
+  ): Promise<string> {
+    const requestBody = {
+      model: this.model,
+      messages,
+      stream: true,
+    };
+
+    await this.logger?.log('llm_request', {
+      provider: 'openrouter',
+      label,
+      url: `${this.baseUrl}/chat/completions`,
+      body: requestBody,
+      streaming: true,
+    });
+
+    const response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${this.apiKey}`,
+        'content-type': 'application/json',
+        accept: 'text/event-stream',
+      },
+      body: JSON.stringify(requestBody),
+    });
+
+    if (!response.ok) {
+      const text = await response.text();
+      await this.logger?.log('llm_response', {
+        provider: 'openrouter', label, status: response.status, ok: false, body: text,
+      });
+      throw new Error(`OpenRouter request failed with HTTP ${response.status}: ${text}`);
+    }
+    if (!response.body) {
+      throw new Error('OpenRouter response has no body for streaming.');
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let fullText = '';
+    let usage: OpenRouterResponse['usage'];
+    let streamError: string | undefined;
+    let lastPayloadSeen = '';
+
+    const extractDeltaText = (delta: unknown): string => {
+      if (typeof delta === 'string') return delta;
+      if (Array.isArray(delta)) {
+        return delta
+          .map((part) => {
+            if (typeof part === 'string') return part;
+            if (part && typeof part === 'object' && 'text' in part && typeof (part as { text?: unknown }).text === 'string') {
+              return (part as { text: string }).text;
+            }
+            return '';
+          })
+          .join('');
+      }
+      return '';
+    };
+
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newlineIndex: number;
+        while ((newlineIndex = buffer.indexOf('\n')) >= 0) {
+          const rawLine = buffer.slice(0, newlineIndex);
+          buffer = buffer.slice(newlineIndex + 1);
+          const line = rawLine.trim();
+          if (line === '' || line.startsWith(':')) continue; // skip comments / SSE pings
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (payload === '[DONE]') {
+            buffer = '';
+            break;
+          }
+          lastPayloadSeen = payload;
+          let parsed: Record<string, unknown>;
+          try {
+            parsed = JSON.parse(payload) as Record<string, unknown>;
+          } catch {
+            continue;
+          }
+          // OpenRouter (and some upstreams) signal errors mid-stream with an `error` field
+          // alongside a 200 status. Surface it instead of silently swallowing.
+          const errorField = parsed.error as { message?: unknown; code?: unknown; metadata?: unknown } | undefined;
+          if (errorField && (typeof errorField.message === 'string' || typeof errorField.code !== 'undefined')) {
+            const msg = typeof errorField.message === 'string' ? errorField.message : JSON.stringify(errorField);
+            streamError = msg;
+          }
+          const choices = parsed.choices as Array<{ delta?: { content?: unknown }; finish_reason?: string }> | undefined;
+          const delta = choices?.[0]?.delta?.content;
+          const extracted = extractDeltaText(delta);
+          if (extracted.length > 0) {
+            fullText += extracted;
+            onChunk(extracted);
+          }
+          const u = parsed.usage as OpenRouterResponse['usage'];
+          if (u) usage = u;
+        }
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+
+    await this.logger?.log('llm_response', {
+      provider: 'openrouter', label, status: response.status, ok: true, usage, streamed: true,
+      streamError, lastPayloadSeen: lastPayloadSeen.slice(0, 500),
+    });
+    if (usage) {
+      this.usageTracker.record(label, usage);
+      await this.logger?.log('llm_usage', {
+        provider: 'openrouter', label, usage, session: this.usageTracker.snapshot(),
+      });
+    }
+
+    if (streamError) {
+      throw new Error(`OpenRouter error (model "${this.model}"): ${streamError}`);
+    }
+    if (fullText.length === 0) {
+      const hint = lastPayloadSeen
+        ? ` Last payload seen: ${lastPayloadSeen.slice(0, 200)}`
+        : ' No SSE payloads were received.';
+      throw new Error(`OpenRouter stream returned no content for model "${this.model}".${hint}`);
+    }
+    return fullText;
   }
 
   private async chat(label: string, messages: ChatMessage[], responseFormat?: object): Promise<string> {

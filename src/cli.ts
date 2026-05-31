@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import 'dotenv/config';
 import { Command } from 'commander';
-import { DEFAULT_FEATURES_DIR, DEFAULT_PRODUCT_DESCRIPTION_PATH, runFeaturesFlow, runIdeationFlow, runRefineFlow } from './flow.js';
+import { DEFAULT_FEATURES_DIR, DEFAULT_PRODUCT_DESCRIPTION_PATH, DEFAULT_TECH_DIR, runFeaturesFlow, runIdeationFlow, runPlanFlow, runRefineFlow, runTechFlow } from './flow.js';
 import { createLlmFromEnv } from './provider.js';
 import { SessionLogger } from './sessionLogger.js';
 import { TokenUsageTracker } from './tokenUsage.js';
@@ -79,6 +79,45 @@ program
   .action(async (options: { input: string; dir: string }) => {
     await withSession('features', { inputPath: options.input, featuresDir: options.dir }, async ({ logger, llm, usageTracker }) => {
       await runFeaturesFlow(llm, options.input, options.dir, {
+        logger,
+        tuiStatus: {
+          provider: process.env.ASDF_LLM ?? 'mock',
+          model: modelName(),
+          logPath: logger.filePath,
+          usageTracker,
+        },
+      });
+    });
+  });
+
+program
+  .command('plan [feature]')
+  .description('Run a technical spec interview for a feature (omit to pick from unfinished list) and write docs/features/<feature>-spec.md. Accepts a slug or an index number from docs/features/index.md.')
+  .option('-d, --dir <path>', 'Features directory', DEFAULT_FEATURES_DIR)
+  .option('-i, --input <path>', 'Product description path used for context', DEFAULT_PRODUCT_DESCRIPTION_PATH)
+  .action(async (feature: string | undefined, options: { dir: string; input: string }) => {
+    await withSession('plan', { feature, featuresDir: options.dir, inputPath: options.input }, async ({ logger, llm, usageTracker }) => {
+      await runPlanFlow(llm, feature, options.dir, options.input, {
+        logger,
+        tuiStatus: {
+          provider: process.env.ASDF_LLM ?? 'mock',
+          model: modelName(),
+          logPath: logger.filePath,
+          usageTracker,
+        },
+      });
+    });
+  });
+
+program
+  .command('tech')
+  .description('Propose a tech stack and principles based on existing features, review interactively, and write docs/tech/stack.md + docs/tech/principles.md')
+  .option('-d, --dir <path>', 'Features directory', DEFAULT_FEATURES_DIR)
+  .option('-i, --input <path>', 'Product description path used for context', DEFAULT_PRODUCT_DESCRIPTION_PATH)
+  .option('-o, --out <path>', 'Output directory for tech docs', DEFAULT_TECH_DIR)
+  .action(async (options: { dir: string; input: string; out: string }) => {
+    await withSession('tech', { featuresDir: options.dir, inputPath: options.input, techDir: options.out }, async ({ logger, llm, usageTracker }) => {
+      await runTechFlow(llm, options.dir, options.input, options.out, {
         logger,
         tuiStatus: {
           provider: process.env.ASDF_LLM ?? 'mock',
